@@ -45,7 +45,8 @@ const regionName = (() => {
 })();
 
 /* a country's shade by how many boards it has: one hue, darker to brighter on the dark page, the brightest the
- * page's cyan. checked against a country with none (#0a1c36): the darkest at 2.4:1, each step a visible one */
+ * page's cyan. checked against a country with none (#0a1c36): the darkest at 2.4:1, each step a visible one.
+ * (OWLOS Git Tower's neon was tried here, 2026-11-29, and taken back: a map is read in the colours people know) */
 export const STEPS = [
   { from: 1, fill: '#1b5d87' },
   { from: 2, fill: '#1f7aa8' },
@@ -53,6 +54,11 @@ export const STEPS = [
   { from: 50, fill: '#40bce6' },
   { from: 200, fill: '#8aeaff' },
 ];
+/* the boards' chips, as the history's dial colours them (history.js), and the versions in the tower's order of
+ * colours, the newest first: one colour one meaning across the page */
+const CHIP_COLOUR = { esp32: '#4fc8ff', c3: '#ffb848', s3: '#7dffa8', c5: '#b48cff', p4: '#ff5fa8' };
+const VERSION_COLOUR = ['#5ce1ff', '#7dffa8', '#ffd25c', '#ff5fa8', '#ff8a5c', '#b48cff', '#4fc8ff', '#c8d6e5'];
+const ONLINE = '#7dffa8';
 export function shade(n) {
   let fill = '';
   for (const s of STEPS) {
@@ -78,20 +84,42 @@ function line(s) {
   el.hidden = false;
 }
 
+// the versions seen in the counts, the newest first, each its colour
+const vnum = (v) => String(v).split('.').map((x) => x.padStart(4, '0')).join('.');
+function versionColours(s) {
+  const seen = [...new Set((s.boards || []).flatMap((r) => (r.versions || []).map(([v]) => v)))].sort((a, b) => vnum(b).localeCompare(vnum(a)));
+  return new Map(seen.map((v, i) => [v, VERSION_COLOUR[Math.min(i, VERSION_COLOUR.length - 1)]]));
+}
+
+/* the boards: the name in its chip's colour, the flashes as a bar cut by version in the versions' colours (their
+ * key over the table), the online ones in green with a light that breathes, none online grey */
+let tableDrawn = false;
 function boardTable(s, boards) {
   const rows = [...(s.boards || [])].sort((a, b) => b.flashed - a.flashed);
   const most = Math.max(1, ...rows.map((r) => r.flashed));
+  const vc = versionColours(s);
   const body = rows.map((r) => {
     const name = boards[r.build]?.name ?? r.build;
-    const versions = (r.versions || []).map(([v, n]) => `${esc(v)}: ${fmt(n)}`).join(', ');
-    return `<tr><th scope="row">${esc(name)}</th>
+    const chip = CHIP_COLOUR[boards[r.build]?.chip] || CHIP_COLOUR.esp32;
+    const parts = (r.versions || []).slice().sort((a, b) => vnum(b[0]).localeCompare(vnum(a[0])));
+    const versions = parts.map(([v, n]) => `<span style="color:${vc.get(v)}">${esc(v)}: ${fmt(n)}</span>`).join(', ');
+    const bar = parts.map(([v, n]) => `<b style="flex:${n};background:${vc.get(v)};color:${vc.get(v)}"></b>`).join('');
+    const live = r.online > 0;
+    return `<tr><th scope="row" style="color:${chip}"><i class="chipdot" style="background:${chip}"></i>${esc(name)}</th>
       <td><span class="num">${fmt(r.flashed)}</span>${versions ? ` <small>(${versions})</small>` : ''}
-        <i class="meter" style="width:${(100 * r.flashed / most).toFixed(1)}%"></i></td>
-      <td class="num">${fmt(r.online)}</td></tr>`;
+        <i class="meter" style="width:${(100 * r.flashed / most).toFixed(1)}%">${bar}</i></td>
+      <td class="num ${live ? 'live' : 'idle'}">${live ? '<i class="beat"></i>' : ''}${fmt(r.online)}</td></tr>`;
   }).join('');
-  document.getElementById('boardstats').innerHTML = `<table>
+  const key = [...vc].map(([v, c]) => `<span><i style="background:${c}"></i>${esc(v)}</span>`).join('');
+  const box = document.getElementById('boardstats');
+  box.innerHTML = `<div class="verkey">Versions ${key}<span class="livekey"><i class="beat"></i>online</span></div><table>
     <thead><tr><th scope="col">Board</th><th scope="col">Flashed <small>(by version)</small></th><th scope="col">Online</th></tr></thead>
     <tbody>${body}</tbody></table>`;
+  if (!tableDrawn) {                                    // the bars grow out the first time only, not at each new count
+    tableDrawn = true;
+    box.classList.add('grow');
+    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.remove('grow')));
+  }
 }
 
 function countryList(s) {
@@ -481,7 +509,42 @@ function startHelp() {
   }
 }
 
-export async function startStats(boards) {
+/* the map and the boards' table are one window of the page's own windows, docked in their section as the history's:
+ * maximized it covers the page, minimized it waits in the corner's tray, closed it leaves a line to bring it back */
+let mapWin = null;
+function windowFor(desk) {
+  const section = document.getElementById('world');
+  if (!desk || !section || mapWin) {
+    return;
+  }
+  const grid = section.querySelector('.worldgrid');
+  const reopen = document.getElementById('worldopen');
+  mapWin = desk.make('world', 'Boards around the world', {
+    className: 'worldwin',
+    dock: section,
+    onResize() {
+      window.dispatchEvent(new Event('resize'));      // the map draws itself again at its new width
+    },
+    onClose(act) {
+      if (act === 'close') {
+        reopen.hidden = false;
+      }
+    },
+    onFront() {
+      reopen.hidden = true;
+    },
+  });
+  mapWin.body.append(grid);
+  reopen.addEventListener('click', () => {
+    reopen.hidden = true;
+    mapWin.show(reopen);
+    mapWin.front();
+  });
+  mapWin.show();
+}
+
+export async function startStats(boards, desk) {
+  windowFor(desk);
   try {
     const v = await (await fetch('version.json', { cache: 'no-store' })).json();
     SERVER = typeof v.stats === 'string' && /^https:\/\/[^\s"?#\\]+$/.test(v.stats) ? v.stats.replace(/\/+$/, '') : '';

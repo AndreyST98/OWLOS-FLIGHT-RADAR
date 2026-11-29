@@ -2128,7 +2128,7 @@ fetch('version.json').then((r) => r.json()).then(async (v) => {
   }
 }).catch((e) => console.warn(e));
 setInterval(showStates, 10000);                        // an answer that stopped coming shows by itself
-startStats(BOARDS);                                    // the boards out there, when our server answers
+startStats(BOARDS, desk);                              // the boards out there, when our server answers: a window of its own
 startHistory(BOARDS, CHIP_NAME, desk);                 // how it grew: a window at the bottom, from CHANGES.md, fw/versions.json, history.txt
 setInterval(() => reportCable(here().length), 5 * 60000);   // how many are on this page's cable, when allowed
 hero.start().then(() => {

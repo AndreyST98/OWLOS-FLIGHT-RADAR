@@ -1,16 +1,22 @@
-/* how the radar grew, at the bottom of the page, three ways with one panel of the version beside them:
- *   TOWER   the history as a tower of time in WebGL: the parts of the product on the floor, time rising, a file a
- *           thread, a commit a bead with light to what it changed and its own words (tower.js, from history.txt)
- *   CODE    the files growing commit by commit, in the manner of Gource (growth.js, from history.txt)
+/* how the radar grew, at the bottom of the page, three ways with one panel beside them:
+ *   TOWER   the history as a tower of time: OWLOS Git Tower (its own project, github.com/kirindenis/OWLOS-GIT-TOWER)
+ *           in a frame, reading this site's own history.txt (.github/history.sh writes it when the site is published),
+ *           so it asks GitHub nothing
+ *   FORKS   the repository's forks on a scope of their own: who forked it, how far each is behind, what each did of
+ *           its own, its pull requests (forks.js, from forks.json, which .github/forks.mjs writes at the same time)
  *   BOARDS  the versions on the radar's own dial: a ring a version, the first in the middle and the newest at the
  *           edge, and each board a line at a bearing of its own, from the version that brought it out to the last
- *           one it is in, its colour its chip and nothing else
+ *           one it is in, its colour its chip and nothing else. the beam lights each board's blip as it passes, the
+ *           boards a version brought pulse on it with their names, and a board pointed at says its name and chip
  * what a version brought is CHANGES.md's (the line under its heading, then its points), the boards it had are
  * fw/versions.json's, the list of firmware the site keeps: all of it lies next to this page, so nothing here is
  * written twice and a new version draws itself. a version picked eases there as a spring does, never in a jump */
 
-import { startGrowth } from './growth.js';
-import { startTower } from './tower.js';
+import { startForks } from './forks.js';
+
+const TOWER_PAGE = 'https://kirindenis.github.io/OWLOS-GIT-TOWER/';
+const HOME_REPO = 'KirinDenis/OWLOS-FLIGHT-RADAR';       // the tower's, when the page cannot tell its own
+const HOME_SITE = 'https://kirindenis.github.io/OWLOS-FLIGHT-RADAR/';   // and its history.txt, for a look on a PC
 
 const NS = 'http://www.w3.org/2000/svg';
 /* one colour a chip. checked for colour blind eyes: the nearest two of them stay apart under each kind, and
@@ -113,7 +119,7 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
     return;
   }
   const get = (url, json) => fetch(url, { cache: 'no-cache' }).then((r) => (r.ok ? (json ? r.json() : r.text()) : null)).catch(() => null);
-  const [md, kept, story] = await Promise.all([get('CHANGES.md'), get('fw/versions.json', true), get('history.txt')]);
+  const [md, kept, forkData] = await Promise.all([get('CHANGES.md'), get('fw/versions.json', true), get('forks.json', true)]);
   const changes = md ? readChanges(md) : [];
   if (changes.length < 2 || !kept || !kept.versions) {
     return;                                            // not on the site (a local look of site/): no history
@@ -207,8 +213,11 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
       label,
     });
   });
-  for (const m of lines.values()) {
+  for (const [b, m] of lines) {
     m.ping.addEventListener('animationend', () => m.ping.classList.remove('go'));
+    m.dot.style.animationDelay = m.flare.style.animationDelay;   // its blip lights with the beam, as a plane's does
+    m.inch = m.label.textContent;
+    m.short = (BOARDS[b] ? BOARDS[b].name : b).replace(/^[0-9.]+" /, '');   // the version's new ones say their name
   }
   const numbers = versions.map((v, i) => {
     // just inside its ring, between it and the one before: on the ring, the ring struck it through
@@ -266,7 +275,11 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
       m.grad.setAttribute('y2', y2.toFixed(2));
       m.dot.setAttribute('r', (come * 3.4 + 1.8 * Math.max(0, 1 - Math.abs(tc - f) * 1.5)).toFixed(2));
       m.dot.style.opacity = come.toFixed(3);
-      m.label.style.opacity = (come * 0.85).toFixed(3);
+      const fresh = f === now;                         // brought by the version shown: it pulses and says its name
+      m.dot.classList.toggle('fresh', fresh);
+      m.label.classList.toggle('fresh', fresh);
+      m.label.textContent = fresh ? m.short : m.inch;
+      m.label.style.opacity = (come * (fresh ? 1 : 0.85)).toFixed(3);
       if (tPrev < f && tc >= f && !still) {            // the edge just passed it: a ring goes out from it
         m.ping.classList.remove('go');
         m.ping.getBoundingClientRect();
@@ -297,25 +310,14 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
     };
     requestAnimationFrame(tick);
   }
-  /* under the versions: the parts of the product to light one alone (the tower), and a way back to everything
-   * when anything was picked, turned or brought closer. a version picked again lets it go too */
-  let picked = { v: -1, part: -1, moved: false };
+  /* under the versions: beside the tower, where it lives whole */
   function renderExtra() {
     const extra = panel.querySelector('.histextra');
     if (!extra) {
       return;
     }
-    let html = '';
-    if (view === 'tower' && tower) {
-      html += '<div class="histparts"><span>Parts</span>' +
-        `<button data-part="-1" aria-pressed="${picked.part < 0}">ALL</button>` +
-        tower.parts.map((p, i) => (p.here ? `<button data-part="${i}" aria-pressed="${picked.part === i}"><i style="background:${p.colour}"></i>${esc(p.name)}</button>` : '')).join('') +
-        '</div>';
-    }
-    if (picked.v >= 0 || picked.part >= 0 || picked.moved) {
-      html += '<button class="histall" data-all>SHOW ALL AGAIN</button>';
-    }
-    extra.innerHTML = html;
+    extra.innerHTML = view === 'tower' ? `<p class="histnote">The tower is <a href="${esc(towerUrl(false))}" rel="noopener">OWLOS Git Tower</a>, ` +
+      'our project for any repository on GitHub: open it whole, or draw your own.</p>' : '';
   }
   function say(i, board) {
     const v = versions[i];
@@ -474,41 +476,25 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
     openOut(n - 1);
   });
 
-  /* ---- the code growing, and the two views ---- */
-  const versionIndex = (ver) => {
-    if (!ver || ver === '-') {
-      return 0;                                        // before CHANGES.md was: the first version
-    }
-    const num = ver.replace(/b$/, '');
-    let best = -1;
-    versions.forEach((v, i) => {                       // a beta since folded into its version: 0.16.1 is 0.16's
-      if (num === v.version || num.startsWith(v.version + '.')) {
-        best = i;
-      }
-    });
-    return best;
-  };
-  let view = 'boards';
+  /* ---- the three views ---- */
+  let view = 'tower';
   let visible = false;
   let dialOpened = false;
-  /* the panel follows the picture that is shown; the dial waits at that version, to ease on from it when shown */
-  const follow = (name) => ({
-    versionIndex,
-    versionName: (i) => (versions[i] ? versions[i].version : ''),
-    onVersion(i) {
-      if (view === name) {
-        say(i);
-        want = i;
-        t = i;
-      }
-    },
-    onFocus(state) {
-      if (view === name) {
-        picked = state;
-        renderExtra();
-      }
-    },
-  });
+  /* the tower: OWLOS Git Tower in a frame, asked for only when it is first shown. its repository is this site's
+   * (owner.github.io/name/), its history the history.txt published beside this page; on a PC, the radar's own */
+  function siteRepo() {
+    const m = location.hostname.match(/^([\w-]+)\.github\.io$/);
+    const name = location.pathname.split('/').filter(Boolean)[0];
+    return m && name ? `${m[1]}/${name}` : (forkData && forkData.repo) || HOME_REPO;
+  }
+  function towerUrl(embed) {
+    const q = new URLSearchParams({ repo: siteRepo() });
+    if (embed) {
+      q.set('embed', '1');
+    }
+    q.set('history', location.protocol === 'https:' ? new URL('history.txt', location.href).href : new URL('history.txt', HOME_SITE).href);
+    return `${TOWER_PAGE}?${q.toString().replace(/%2F/g, '/').replace(/%3A/g, ':')}`;
+  }
   /* one window of the page's own windows, docked here at the bottom: its maximize button opens it over the whole
    * page, its minimize puts it in the corner's tray, and closed it leaves a line to bring it back */
   const grid = section.querySelector('.historygrid');
@@ -541,59 +527,49 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
     win.show(reopen);
     win.front();
   });
-  const growBox = document.getElementById('histgrow');
   const towerBox = document.getElementById('histtower');
-  const growth = story ? startGrowth(growBox, story, follow('code')) : null;
-  /* the tower needs WebGL 2 and three.js, 1.4 MB: asked for only when the section is first seen, and where it does
-   * not come up the other two views are all there is */
-  let tower = null;
+  const forkBox = document.getElementById('histforks');
+  const forks = startForks(forkBox, panel, forkData);
   let towerAsked = false;
-  const towerLikely = Boolean(story) && 'WebGL2RenderingContext' in window;
   const tabs = document.getElementById('histtabs');
-  if (growth) {
-    view = towerLikely ? 'tower' : 'code';
-    tabs.hidden = false;
-  }
-  tabs.querySelector('[data-view="tower"]').hidden = !towerLikely;
+  tabs.hidden = false;
+  tabs.querySelector('[data-view="forks"]').hidden = !forks;   // no forks.json (a local look): the other two
   function show(which) {
+    const was = view;
     view = which;
     for (const b of tabs.querySelectorAll('button')) {
       b.setAttribute('aria-selected', String(b.dataset.view === which));
     }
     towerBox.hidden = which !== 'tower';
-    growBox.hidden = which !== 'code';
+    forkBox.hidden = which !== 'forks';
     box.hidden = which !== 'boards';
     legend.hidden = which !== 'boards';
     if (which === 'boards') {
       draw(t);
     }
-    picked = { v: -1, part: -1, moved: false };
+    if (forks && which === 'forks') {
+      forks.open();                                    // the panel is the forks' now
+    } else if (was === 'forks') {
+      forks.close();
+      say(Math.round(want));                           // the panel was the forks': the version's again
+    }
     renderExtra();
     update();
   }
-  /* what runs follows what is seen: the tower's and the code's loops, the beam, the dial opening out the first time */
+  /* what runs follows what is seen: the frame made the first time, the scopes' beams, the dial opening out */
   function update() {
     const on = shownNow();
     if (on && view === 'tower' && !towerAsked) {
       towerAsked = true;
-      towerBox.classList.add('loading');
-      startTower(towerBox, story, follow('tower')).then((made) => {
-        towerBox.classList.remove('loading');
-        tower = made;
-        if (!tower) {                                  // no WebGL after all: the code growing instead
-          tabs.querySelector('[data-view="tower"]').hidden = true;
-          show('code');
-          return;
-        }
-        renderExtra();
-        update();
-      });
+      const f = document.createElement('iframe');
+      f.src = towerUrl(true);
+      f.title = `${siteRepo()} as a tower of time`;
+      f.allow = 'fullscreen';
+      f.loading = 'lazy';
+      towerBox.appendChild(f);
     }
-    if (tower) {
-      tower.setActive(on && view === 'tower');
-    }
-    if (growth) {
-      growth.setActive(on && view === 'code');
+    if (forks) {
+      forks.setSweep(on && view === 'forks');
     }
     scope.classList.toggle('sweep', on && view === 'boards' && !still);
     if (on && view === 'boards' && !dialOpened) {
@@ -611,23 +587,14 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
       show(b.dataset.view);
     }
   });
-  /* the menu: a version, a part alone, or everything back as it was */
+  /* the menu: a version, or everything back as it was */
   panel.addEventListener('click', (ev) => {
+    if (view === 'forks') {
+      return;                                          // the forks' own panel (forks.js)
+    }
     const all = ev.target.closest('button[data-all]');
     if (all) {
-      if (view === 'tower' && tower) {
-        tower.showAll();
-      } else if (view === 'code' && growth) {
-        growth.showAll();
-      } else {
-        glide(n - 1);
-      }
-      return;
-    }
-    const part = ev.target.closest('button[data-part]');
-    if (part && tower) {
-      const i = Number(part.dataset.part);
-      tower.setPart(i === picked.part ? -1 : i);
+      glide(n - 1);
       return;
     }
     const b = ev.target.closest('button[data-v]');
@@ -635,14 +602,12 @@ export async function startHistory(BOARDS, CHIP_NAME, desk) {
       return;
     }
     const i = Number(b.dataset.v);
-    if (view === 'tower' && tower) {
-      const shown = tower.seekVersion(i);
-      say(shown >= 0 ? shown : i);
-    } else if (view === 'code' && growth) {
-      growth.seekVersion(i);
-      say(i);
-    } else {
+    if (view === 'boards') {
       glide(i);
+    } else {
+      say(i);
+      want = i;
+      t = i;
     }
   });
 
