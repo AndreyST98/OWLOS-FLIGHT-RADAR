@@ -68,6 +68,10 @@ A page beside the weather's dial, the plane's type in its label, a smooth sweep 
   on the site's VIEW tab and its console's `set`. The boards with no LED get the same rows on an ALARM
   tab (the round glass under DATA), so their screens say an emergency, a watched plane or a weather
   warning now too. A blink shorter than 0.4 s is 0.4 s on a screen. Not on e-paper.
+- The site's history at the bottom of the page: TOWER is now OWLOS Git Tower, our own project, in a frame,
+  reading the site's own history; FORKS takes the place of CODE, the repository's forks on a scope of their
+  own, how far each is behind, its own commits and its pull requests. The map of boards opens in a window of
+  its own, and its table colours each board by its chip, its flashes by version and the boards online now.
 - A pass over all the code before the beta, and what it found mended:
   - A map tile whose row said a filter PNG has not wrote past the end of the decoder's row. The tile is
     kept, so a broken or made-up one crashed the board at every start. It is now refused like any bad tile,
