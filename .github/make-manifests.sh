@@ -12,11 +12,13 @@ for dir in "$FW"/*/; do
   case "$disp" in
     ili9341) name='2.8" CYD (320x240, ILI9341 or ST7789)';   family='ESP32' ;;
     st7796)  name='3.5" CYD (ST7796 480x320)';                family='ESP32' ;;
+    esp2432s032) name='3.2" CYD ESP32-2432S032 (ST7789 320x240, experimental)'; family='ESP32' ;;
     ili9486) name='3.5" RPi LCD on OWLOSAirQuality (ILI9486)'; family='ESP32' ;;
     gc9a01)  name='1.28" round (GC9A01 240x240)';              family='ESP32-C3' ;;
     es3c28p) name='2.8" LCDWIKI ES3C28P (ESP32-S3, ILI9341V)'; family='ESP32-S3' ;;
     nmcydc5) name='2.8" NM-CYD-C5 (ESP32-C5, ST7789)';          family='ESP32-C5' ;;
     zlx2)    name='2.8" ZLX-ESP32-2 (ESP32-C5, ST7789, experimental)'; family='ESP32-C5' ;;
+    fnk0104n) name='3.5" Freenove FNK0104N (ESP32-S3, ST77922 480x320, experimental)'; family='ESP32-S3' ;;
     crowadv28) name='2.8" Elecrow CrowPanel Advance (ESP32-S3, ST7789)'; family='ESP32-S3' ;;
     crowadv50) name='5" Elecrow CrowPanel Advance (ESP32-S3, 800x480, experimental)'; family='ESP32-S3' ;;
     jc8048w550) name='5" Guition JC8048W550 (ESP32-S3, 800x480, experimental)'; family='ESP32-S3' ;;

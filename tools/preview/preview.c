@@ -12,6 +12,9 @@
 #include "../../core/demo.h"
 #include "../../core/ui.h"
 #include "../../core/ui_int.h"
+#if RADAR_EPAPER
+#include "../../core/paper.h"
+#endif
 
 #include "png.inc"
 #include "ground.inc"
@@ -45,16 +48,26 @@ static void fly(int seconds)
 #define STRIP 24
 static uint32_t strip_px[GFX_PW * STRIP];
 static uint16_t frame565[GFX_PW * GFX_PH];
+#if RADAR_EPAPER
+static uint8_t paper_fb[PAPER_STRIDE * GFX_H];       // the e-paper's 4 greys, 2 bits a pixel, as epd.c gets them
+#endif
+
+static int no_tiles;                                  // 1: as a board with no WiFi and no tiles kept, no map at all
 
 static void render(void)
 {
     make_ground(&ui);
+    if (no_tiles) ui.map = NULL;
     ui.snap = sky;
-    ui_frame(&ui, t_ms);
+    ui_frame(&ui, t_ms);                               // on paper it says which inks the strips are in (paper_inks)
     for (int y = 0; y < GFX_PH; y += STRIP) {
         canvas_t cv = { strip_px, y, y + STRIP <= GFX_PH ? STRIP : GFX_PH - y, 0 };
         ui_strip(&ui, &cv);
+#if RADAR_EPAPER
+        paper_pack(&cv, paper_fb);
+#else
         gfx_pack565(&cv, frame565 + y * GFX_PW);
+#endif
     }
 }
 
@@ -65,6 +78,13 @@ static void shot(const char *name)
     uint8_t *rgb = malloc((size_t)w * h * 3);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
+#if RADAR_EPAPER
+            // the glass's own greys, as the panel shows each 2-bit code (paper.h PAPER_LEVEL)
+            int px = x / zoom, code = paper_fb[(y / zoom) * PAPER_STRIDE + (px >> 2)] >> (6 - 2 * (px & 3)) & 3;
+            uint8_t *g = rgb + ((size_t)y * w + x) * 3;
+            g[0] = g[1] = g[2] = PAPER_LEVEL[code];
+            continue;
+#endif
             uint16_t v = frame565[(y / zoom) * GFX_PW + x / zoom];
             if (!RADAR_RGB_BUS) v = (uint16_t)((v >> 8) | (v << 8));
             uint8_t *o = rgb + ((size_t)y * w + x) * 3;
@@ -224,6 +244,9 @@ int main(int argc, char **argv)
     ui.net.utc = 14 * 3600 + 32 * 60;
     shot("42-radar-options");
     ui.opt.vectors = ui.opt.beam_step = ui.opt.clock = ui.opt.block = ui.opt.autopilot = 0;
+    ui.opt.type = 1;                                 // TYPE: the labels say B738 where they said the height (issue #12)
+    shot("46-radar-type");
+    ui.opt.type = 0;
     pick("OWL77H");
     shot("03-picked-heavy");
     pick("OWL205");
@@ -283,6 +306,22 @@ int main(int argc, char **argv)
     tap(PX - 30, 8);                                 // the look's button over the scope
 #endif
     printf("look after a tap: %s\n", LOOK_NAME[ui.cfg.look]);
+#if !RADAR_ROUND && LOOK_ARROW
+    {
+        /* the button's left half goes back: held, its arrow lights; let go, the look before. from the map, as
+         * the tap above left it: back to the radar */
+        const int bx = look_x(&ui) + 12, by = LOOK_Y + LOOK_H / 2;
+        ui_cmd_t hc;
+        memset(&hc, 0, sizeof hc);
+        ui.snap = sky;
+        ui_frame(&ui, t_ms);
+        for (int k = 0; k < 4; k++) ui_touch(&ui, 1, bx, by, 0, 0, t_ms + k * 20u, &hc);
+        shot("45-look-back-held");
+        ui_touch(&ui, 0, bx, by, 0, 0, t_ms + 100u, &hc);
+        apply(&hc);
+        printf("look after a tap on the button's left half: %s\n", LOOK_NAME[ui.cfg.look]);
+    }
+#endif
     ui.cfg.look = LOOK_MAP;
     fly(5);
     shot("20-map");
@@ -293,6 +332,40 @@ int main(int argc, char **argv)
     shot("22-classic-10");
     ui.cfg.range = 50;
     shot("23-classic");
+#if RADAR_EPAPER
+    {
+        // the paper's own screen (ui_paper.c) by its keys: the tab of the key pressed prints inverted
+        ui_cmd_t kc;
+        memset(&kc, 0, sizeof kc);
+        ui_key(&ui, KEY_OK, &kc);                    // the dial pressed: the nearest plane
+        shot("60-paper-picked");
+        ui_key(&ui, KEY_OK_LONG, &kc);               // held: onto the watch list
+        shot("61-paper-watched");
+        ui_key(&ui, KEY_OK_LONG, &kc);               // and off it again
+        ui_key(&ui, KEY_BACK, &kc);                  // EXIT: let go
+        ui_key(&ui, KEY_UP, &kc);                    // the dial up: nearer, 25 km
+        shot("62-paper-nearer");
+        ui.cfg.range = 50;
+        demo.emergency = 1;
+        fly(10);
+        shot("63-paper-emergency");
+        demo.emergency = 0;
+        ui.key_at = 0;
+        ui.net.demo = 1;                             // no WiFi set and no tiles kept: the demo sky on white paper
+        no_tiles = 1;
+        shot("64-paper-no-wifi");
+        no_tiles = 0;
+        ui.net.demo = 0;
+        paper_style = 0;                             // the sheet in the 4 inks and black and white patterns, to set beside 22 and 23
+        ui.cfg.range = 10;
+        fly(5);
+        shot("65-paper-plain-10");
+        ui.cfg.range = 50;
+        fly(5);
+        shot("66-paper-plain");
+        paper_style = 1;
+    }
+#endif
 #if RADAR_ROUND
     ui.menu_until = t_ms + ROUND_MENU_MS;            // the classic look's menu: paper buttons
     shot("28-classic-menu");
@@ -313,6 +386,14 @@ int main(int argc, char **argv)
     ui.cfg.look = LOOK_RADAR;
     ui.cfg.range = 10;
     shot("25-radar-10");
+#if RADAR_EPAPER
+    ui.pend_kind = PEND_RANGE;                       // the dial turned twice further, not taken yet: its third says 50 KM
+    ui.pend_key = KEY_DOWN;
+    ui.pend_range = 50;
+    ui.pend_at = 1;
+    shot("26-paper-radar-gathering");
+    ui.pend_kind = PEND_NONE;
+#endif
     ui.cfg.range = 50;
     fly(5);
 
@@ -356,16 +437,24 @@ int main(int argc, char **argv)
     drag(120, 180, 120, 40);
     drag(120, 180, 120, 40);
     shot("11-setup-more");
-    const int tabs = (RADAR_ROUND ? 2 : 3) + (RADAR_HAS_LED ? 1 : 0);   // the bar: VIEW DATA (RADAR) (LED) BACK
+    // the bar: VIEW DATA (UNITS RADAR) (LED, or ALARM with no LED) BACK. the round glass: its alarms under DATA
+    const int tabs = RADAR_ROUND ? 2 : 4 + (UI_EVENTS ? 1 : 0);
     press_bar(1, tabs + 1);
     shot("10-setup-data");
+#if RADAR_ROUND && UI_EVENTS
+    for (int k = 0; k < 4; k++) drag(120, 180, 120, 40);
+    shot("10-setup-data-more");
+#endif
 #if !RADAR_ROUND
-    press_bar(2, tabs + 1);
+    press_bar(3, tabs + 1);
     shot("10-setup-radar");
 #endif
-#if RADAR_HAS_LED
-    press_bar(3, tabs + 1);
+#if !RADAR_ROUND && UI_EVENTS
+    press_bar(4, tabs + 1);
     shot("10-setup-led");
+    drag(120, 180, 120, 40);
+    drag(120, 180, 120, 40);
+    shot("10-setup-led-more");
 #endif
     press_bar(0, tabs + 1);                          // VIEW again, as it was
     press_bar(tabs, tabs + 1);                       // BACK
@@ -503,11 +592,86 @@ int main(int argc, char **argv)
         fly(1);
         shot("56-alert-weather-storm");
         ui.alerts = WXA_ALL;
+#if !RADAR_EPAPER
+        for (int k = 0; k < WX_PAST; k++) {          // yesterday, as the paper's dial below has it
+            const int hb = WX_PAST - k, lh = (17 - hb + 48) % 24;
+            wx.past_t10[k] = (int16_t)(75 + 35 * cosf((float)(lh - 14) * 0.2618f));
+            wx.past_hpa10[k] = (uint16_t)(10190 - k * 45 / 10);
+            wx.past_rain10[k] = (uint16_t)(lh >= 6 && lh <= 9 ? 3 + (lh % 3) * 2 : 0);
+            wx.past_kind[k] = (uint8_t)(lh >= 6 && lh <= 9 ? WX_RAIN : lh > 9 && lh < 15 ? WX_PARTLY : WX_CLOUDY);
+        }
+        ui.wx_page = WXP_DIAL;                       // the colour dial with the printed column beside it
+        fly(1);
+        shot("57-weather-hud");
+#endif
+#if RADAR_EPAPER
+        ui.wx_page = WXP_DIAL;                       // the paper's own first page (ui_weather.c weather_paper)
+        paper_style = 0;                             // the card of words before the dial
+        fly(1);
+        shot("67-paper-weather");
+        ui.alerts = 0;                               // no warnings: the words, then the hours
+        fly(1);
+        shot("68-paper-weather-calm");
+        ui.alerts = WXA_ALL;
+        paper_style = 1;
+        for (int k = 0; k < WX_PAST; k++) {          // yesterday: from 11 degrees, a night of 4, rain in the morning; the pressure falling
+            const int hb = WX_PAST - k, lh = (17 - hb + 48) % 24;
+            wx.past_t10[k] = (int16_t)(75 + 35 * cosf((float)(lh - 14) * 0.2618f));
+            wx.past_hpa10[k] = (uint16_t)(10190 - k * 45 / 10);
+            wx.past_rain10[k] = (uint16_t)(lh >= 6 && lh <= 9 ? 3 + (lh % 3) * 2 : 0);
+            wx.past_kind[k] = (uint8_t)(lh >= 6 && lh <= 9 ? WX_RAIN : lh > 9 && lh < 15 ? WX_PARTLY : WX_CLOUDY);
+        }
+        fly(1);
+        shot("71-paper-dial");                       // the printed dial: the coming day round a clock
+        ui.alerts = 0;
+        fly(1);
+        shot("72-paper-dial-calm");
+        ui.alerts = WXA_ALL;
+        ui.wx_page = WXP_PRESSURE;                   // the graphs printed, the falling pressure warned
+        fly(1);
+        shot("69-paper-pressure");
+        ui.wx_page = WXP_TEMP;
+        fly(1);
+        shot("70-paper-temp");
+        ui.wx_page = WXP_DIAL;
+#endif
         ui.cfg.look = LOOK_RADAR;
         ui.wx = NULL;
         fly(1);
     }
     ui.newest[0] = 0;
+
+#if UI_SCREEN_ALARM
+    /* the LED's events on the screen (ui_t.alarm, SET's ON SCREEN): the look's button lit in the event's colour on
+     * each look, the round glass's rim; every theme with the green that PHOSPHOR is made of. no time passes */
+    {
+        static const char *const EV[LIGHT_EVENTS] = { "sos", "range", "up", "down", "near", "nodata", "weather" };
+        static const uint8_t LOOKS_[] = { LOOK_RADAR, LOOK_MAP, LOOK_CLASSIC, LOOK_WEATHER };
+        const int was_look = ui.cfg.look, was_theme = ui.theme;
+        char name[48];
+        for (int e = 0; e < LIGHT_EVENTS; e++) {
+            ui.alarm = (uint8_t)(e + 1);
+            snprintf(name, sizeof name, "80-alarm-%d-%s", e, EV[e]);
+            shot(name);
+        }
+        ui.alarm = LIGHT_NEAR + 1;                   // white, and on the light map ink instead
+        for (int k = 0; k < 4; k++) {
+            ui.cfg.look = LOOKS_[k];
+            snprintf(name, sizeof name, "81-alarm-near-%s", LOOK_NAME[LOOKS_[k]]);
+            shot(name);
+        }
+        ui.cfg.look = LOOK_RADAR;
+        ui.alarm = LIGHT_RANGE + 1;
+        for (int t = 0; t < UI_THEMES; t++) {
+            ui_set_theme(&ui, t);
+            snprintf(name, sizeof name, "82-alarm-range-%s", UI_THEME[t].name);
+            shot(name);
+        }
+        ui_set_theme(&ui, was_theme);
+        ui.alarm = 0;
+        ui.cfg.look = (uint8_t)was_look;
+    }
+#endif
 
     ui_start_calibration(&ui);
     shot("13-touch-align");

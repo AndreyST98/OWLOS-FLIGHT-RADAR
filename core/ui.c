@@ -52,6 +52,7 @@ void fr_cfg_defaults(fr_cfg_t *c)
     c->range = 50;
     c->map = 1;
     c->ground = 1;
+    if (RADAR_EPAPER) c->look = LOOK_CLASSIC;         // paper's own screen (ui_paper.c): the others are the colour ones printed grey
     c->lat = 48.8945f;                               // Trencin, Slovakia, until the site sends a home
     c->lon = 18.0444f;
     snprintf(c->place, sizeof c->place, "Trenčín");
@@ -84,8 +85,12 @@ float range_km(const fr_cfg_t *c)
 void ui_ground_size(const fr_cfg_t *c, int *w, int *h, int *disc)
 {
     int square = !RADAR_ROUND && c->look != LOOK_RADAR && c->look != LOOK_WEATHER;   // the weather keeps the radar's, ready for it
-    *w = square ? GFX_PW : 2 * G_PR;                 // a texel a pixel of the glass
-    *h = square ? GFX_PH : 2 * G_PR;
+    /* a texel a pixel of the glass. a row is whole words of 8 texels (map.h), so the disc's square goes up
+     * to the next 8, a few texels past the ring, home still in its middle: the 4.2" e-paper's ring is 2 x 118
+     * across, and the 4 texels past 29 words went past the row's end and broke the heap (map.c map_alloc) */
+    const int d = (2 * G_PR + 7) & ~7;
+    *w = square ? GFX_PW : d;
+    *h = square ? GFX_PH : d;
     *disc = !square;
 }
 float ui_ground_kpx(const fr_cfg_t *c) { return (float)G_PR / range_km(c); }
@@ -155,6 +160,14 @@ void fmt_alt(const ui_t *u, const plane_t *p, char *buf, int sz, int short_form)
     if (short_form) { fmt_height(u, (int)p->alt, buf, sz); return; }
     if (u->cfg.alt_unit == ALT_M) snprintf(buf, (size_t)sz, "%d M", (int)lroundf((float)p->alt * 0.3048f));
     else snprintf(buf, (size_t)sz, "%d FT", (int)p->alt);
+}
+
+/* a label's second line: the height in short, or on the radar with SET's TYPE the plane's type. a plane
+ * that has not said its type keeps its height there: its colour says the height either way */
+void fmt_label(const ui_t *u, const plane_t *p, char *buf, int sz)
+{
+    if (u->opt.type && u->cfg.look == LOOK_RADAR && p->type[0]) { snprintf(buf, (size_t)sz, "%s", p->type); return; }
+    fmt_alt(u, p, buf, sz, 1);
 }
 
 void fmt_dist(const ui_t *u, float km, char *buf, int sz)
@@ -392,7 +405,7 @@ CORE_HOT void draw_background(canvas_t *cv, int grid_on)
             row[GFX_PW - 1 - x] = gfx_scale(row[GFX_PW - 1 - x], s_vigx[GFX_PW - 1 - x]);
         }
     }
-    for (int i = 0; i < s_nstars; i++) {
+    for (int i = 0; i < s_nstars && !RADAR_EPAPER; i++) {   // paper: the stars printed as specks of dust
         uint32_t *row = gfx_row(cv, s_stars[i].y);
         if (row) row[s_stars[i].x] = gfx_add(row[s_stars[i].x], gfx_scale(C_DIM, s_stars[i].a));
     }
@@ -413,6 +426,8 @@ int ui_init(ui_t *u, uint32_t now)
     fr_cfg_defaults(&u->cfg);
     light_defaults(&u->light);
     u->alerts = WXA_ALL;
+    u->turn_look = TURN_LOOK_DEFAULT;                  // the weather's turns off, the look's ready for them
+    u->screen_alarm = 1;                               // the LED's events on the screen too
     /* default touch alignment of the 2.8" CYD (the WiFi radar's numbers) till the user aligns */
     u->cal = (touch_cal_t){ 0.0f, -0.0894f, 333.3f, -0.0666f, 0.0f, 251.1f };
     const int in = RADAR_ROUND ? (int)(GFX_W * 0.2f) : 30;   // round glass: the corners are not there, the diagonals are
@@ -496,7 +511,13 @@ static void alerts_frame(ui_t *u)
 void ui_frame(ui_t *u, uint32_t now)
 {
     fling_step(u, now);
+    if (RADAR_EPAPER && u->cfg.look == LOOK_MAP) u->cfg.look = LOOK_CLASSIC;   // paper has no flat map, CLASSIC is its map
     u->now = now;
+    if (!u->started && now >= UI_SCREEN_PICK_MS) u->started = 1;   // once: the clock's wrap never opens it again
+    /* a forecast past WX_STALE_S is none: its hour 0 was taken as now, so with the WiFi or the server gone for hours
+     * the warnings spoke of hours already past and NOW stood an hour or more wrong (the 2026-11-27 review). it is
+     * asked for every 30 minutes, so a good one is never this old. signed: a clock behind the forecast is not old */
+    if (u->wx && u->net.utc && (int64_t)u->net.utc - (int64_t)u->wx->at > WX_STALE_S) u->wx = NULL;
     weather_frame(u);                                       // the WEATHER look's page, and what its strips will read
     if (!ui_until(u->toast_until, now)) u->toast_until = 0;    // passed: let go, see ui_until
     alerts_frame(u);
@@ -505,6 +526,14 @@ void ui_frame(ui_t *u, uint32_t now)
     if (u->sel && !sel_plane(u)) u->sel = 0;                // it flew away
     grid_columns(scope_glass_cx(u));                        // the background's grid through the scope's middle
     scope_frame(u);
+    {   /* a list grown shorter under its scroll (planes gone) back to its end: scrolled past every row the page stood
+         * empty, with no NOTHING IN RANGE either, till a drag (the 2026-11-27 review) */
+        int maxs, *sp = list_scroll_of(u, &maxs);
+        if (sp && !u->t_down && !u->fling && *sp > maxs) *sp = maxs;
+    }
+#if RADAR_EPAPER
+    paper_frame(u);                                         // the paper's own main screen, when it is the one shown
+#endif
 }
 
 /* --- touch alignment: 5 crosses, the median of each press, least squares (the radar's) --- */
@@ -683,6 +712,46 @@ static void next_range(ui_t *u, ui_cmd_t *cmd)
     say_range(u);
 }
 
+// the e-paper dial: the next of the short list nearer (-1) or further (1) from a range, it itself at the list's ends
+static float range_from(float range, int dir)
+{
+    const int n = (int)(sizeof BOOT_RANGES / sizeof BOOT_RANGES[0]);
+    float v = range;
+    if (dir > 0) {
+        for (int i = 0; i < n; i++) {
+            if (BOOT_RANGES[i] > range * 1.01f) { v = BOOT_RANGES[i]; break; }
+        }
+    } else {
+        for (int i = n - 1; i >= 0; i--) {
+            if (BOOT_RANGES[i] < range * 0.99f) { v = BOOT_RANGES[i]; break; }
+        }
+    }
+    return v;
+}
+
+static float range_next(const ui_t *u, int dir) { return range_from(u->cfg.range, dir); }
+
+int range_can_step(const ui_t *u, int dir) { return range_next(u, dir) != u->cfg.range; }
+
+// one step of it, standing at its ends
+static void step_range(ui_t *u, ui_cmd_t *cmd, int dir)
+{
+    const float v = range_next(u, dir);
+    if (v == u->cfg.range) return;                     // at the end of the list already
+    u->cfg.range = v;
+    cmd->cfg = cmd->refetch = 1;
+    say_range(u);
+}
+
+// no touch: the next plane on the scope, nearest first, and past the last one none
+static void step_plane(ui_t *u)
+{
+    int at = -1, next = -1;
+    for (int k = 0; k < u->n_order; k++) if (u->snap.p[u->order[k]].icao == u->sel) at = k;
+    for (int k = at + 1; k < u->n_order && next < 0; k++) if (u->spot[u->order[k]].vis == 1) next = u->order[k];
+    select_plane(u, next);
+}
+
 static void next_theme(ui_t *u, ui_cmd_t *cmd)
 {
     u->cfg.theme = (uint8_t)((u->theme + 1) % UI_THEMES);
@@ -691,14 +760,138 @@ static void next_theme(ui_t *u, ui_cmd_t *cmd)
     toast(u, UI_THEME[u->theme].name);
 }
 
-// the radar, the flat map, the map in its own colours
-static void next_look(ui_t *u, ui_cmd_t *cmd)
+/* the look after this one: the radar, the flat map, the map in its own colours, the weather. paper has no flat map
+ * ("экран MAP убираем"): CLASSIC is its map */
+int ui_look_after(int look)
 {
-    u->cfg.look = (uint8_t)((u->cfg.look + 1) % LOOKS);
+    look = (look + 1) % LOOKS;
+    if (RADAR_EPAPER && look == LOOK_MAP) look = LOOK_CLASSIC;
+    return look;
+}
+
+// and the one before it: paper's EXIT, when no plane is picked to let go ("нижняя кнопка не задействована")
+int ui_look_before(int look)
+{
+    look = (look + LOOKS - 1) % LOOKS;
+    if (RADAR_EPAPER && look == LOOK_MAP) look = LOOK_RADAR;
+    return look;
+}
+
+static void set_look(ui_t *u, ui_cmd_t *cmd, int look)
+{
+    u->cfg.look = (uint8_t)look;
     u->panel_open = 0;
     u->wx_page = WXP_DIAL;                             // the weather comes on its dial
     cmd->cfg = cmd->refetch = 1;                       // its map is another size, the square asks further out
-    toast(u, LOOK_NAME[u->cfg.look]);
+    if (!RADAR_EPAPER) toast(u, LOOK_NAME[u->cfg.look]);   // paper: its third of the strip said it before
+}
+
+static void next_look(ui_t *u, ui_cmd_t *cmd) { set_look(u, cmd, ui_look_after(u->cfg.look)); }
+
+/* the look's button, top right: its name, and on a touch screen an arrow at each end. the left half goes to the
+ * look before, the right half to the next (an owner's idea: back is one tap, not a whole round). main_hit tells
+ * the halves apart with look_hit. paper: the light map's own button */
+void ui_alarm(ui_t *u, int ev)
+{
+    u->alarm = (uint8_t)(UI_SCREEN_ALARM && u->screen_alarm && ev >= 0 && ev < LIGHT_EVENTS ? ev + 1 : 0);
+}
+
+/* what an alarm lights (ui_t.alarm): the face in the event's colour, the letters dark. 0: none lit now. letters in
+ * the colour, as asked first, vanished where the theme is that colour already (green on PHOSPHOR, red on CRIMSON).
+ * paper: ink letters, and ink for white, which the light map's paper is */
+int alarm_colours(const ui_t *u, int paper, uint32_t *fill, uint32_t *ink)
+{
+    if (!UI_SCREEN_ALARM || !u->alarm) return 0;
+    uint8_t c[3];
+    light_screen_rgb(u->alarm - 1, c);
+    *fill = RGB(c[0], c[1], c[2]);
+    *ink = paper ? CL_INK : C_BG0;
+    if (paper && u->alarm - 1 == LIGHT_NEAR) {
+        *fill = CL_INK;
+        *ink = CL_PAPER;
+    }
+    return 1;
+}
+
+// a button lit by an alarm: its face filled, its name dark, set as button and map_button set theirs
+static void alarm_face(canvas_t *cv, int x, int y, int w, int h, const char *label, int paper, uint32_t fill, uint32_t ink)
+{
+    if (paper) {
+        round_box(cv, x, y + 2, w, h, 6, RGB(0, 0, 0), 55);
+        round_box(cv, x, y, w, h, 6, fill, 255);
+    } else {
+        chamfer_box(cv, x, y, w, h, fill, 255, fill, 255);
+    }
+    const int sc = micro_width(label, 2) <= w - (paper ? 6 : 8) ? 2 : 1;
+    micro_text(cv, x + (w - micro_width(label, sc)) / 2, y + (h - 5 * sc) / 2, label, ink, 255, sc);
+}
+
+void look_button(const ui_t *u, canvas_t *cv, const char *name, int paper)
+{
+    const int x = look_x(u), w = look_w(u);
+    const int pressed = u->t_down && !u->t_moved && (u->t_hit == HIT_LOOK || u->t_hit == HIT_LOOK_BACK);
+    uint32_t fill = 0, ink = 0;
+    const int alarm = !pressed && alarm_colours(u, paper, &fill, &ink);   // a finger on it puts it out anyway
+    if (alarm) alarm_face(cv, x, LOOK_Y, w, LOOK_H, name, paper, fill, ink);
+    else if (paper) map_button(cv, x, LOOK_Y, w, LOOK_H, name, pressed ? 2 : 0);
+    else button(cv, x, LOOK_Y, w, LOOK_H, name, pressed ? 2 : 0);
+#if LOOK_ARROW
+    const float cy = LOOK_Y + LOOK_H / 2.0f + (paper && pressed);   // the light map's button sinks when pressed
+    for (int s = 0; s < 2; s++) {                     // s 0 the arrow back, on the left; 1 the one on
+        const int lit = pressed && u->t_hit == (s ? HIT_LOOK : HIT_LOOK_BACK);
+        const uint32_t c = alarm ? ink : paper ? (lit ? CL_BLUE : CL_INK) : (lit ? C_FOCUS : C_PRIM);
+        const float tip = s ? (float)(x + w) - 4.0f : (float)x + 4.0f, back = s ? tip - 3.0f : tip + 3.0f;
+        gfx_line(cv, back, cy - 3.5f, tip, cy, 1.5f, c, lit ? 255 : 215);
+        gfx_line(cv, tip, cy, back, cy + 3.5f, 1.5f, c, lit ? 255 : 215);
+    }
+#endif
+}
+
+// which half of the look's button x is in: the left one goes back. one way only where it has no arrows
+int look_hit(const ui_t *u, int x)
+{
+    return LOOK_ARROW && x < look_x(u) + look_w(u) / 2 ? HIT_LOOK_BACK : HIT_LOOK;
+}
+
+/* the steps of SET's WEATHER FOR and LOOK FOR, in minutes. the weather's 0 is off */
+static const uint8_t TURN_WX[] = { 0, 1, 2, 3, 5, 10 };
+static const uint8_t TURN_LOOK[] = { 1, 2, 3, 5, 10, 15, 30, 60 };
+
+int ui_turn_step(int m, int dir, int wx)
+{
+    const uint8_t *t = wx ? TURN_WX : TURN_LOOK;
+    const int n = wx ? (int)sizeof TURN_WX : (int)sizeof TURN_LOOK;
+    int i = 0;
+    while (i < n && t[i] != m) i++;
+    if (!dir) return i < n ? m : -1;
+    if (i == n) return t[wx ? 0 : 2];                 // not a step (it never is): back to off, or 3 minutes
+    i += dir;
+    return t[i < 0 ? 0 : i >= n ? n - 1 : i];
+}
+
+/* SET's WEATHER FOR and LOOK FOR (an owner's idea: "weather for a minute, then radar for 3 minutes, and keeps
+ * running the cycle"). the weather comes by itself for its minutes, then the look the person chose for its
+ * own, and round again. a finger, BOOT or a key, a picked plane, another page, or a look changed by any hand
+ * (the button, the site) starts the count again: it never turns away from what someone is doing. the look it
+ * turns to is kept as any look is, and told to the site the same way */
+int ui_turn(ui_t *u, uint32_t now, int busy, ui_cmd_t *cmd)
+{
+    const int look = u->cfg.look, wx = look == LOOK_WEATHER;
+    if (!wx) u->turn_back = (uint8_t)look;             // where the weather goes back to: the last look that was not it
+    if (!u->turn_wx || busy || u->view != VIEW_MAIN || u->t_down || u->sel || u->pend_kind || look != u->turn_was ||
+        !u->turn_at) {
+        u->turn_was = (uint8_t)look;
+        u->turn_at = now ? now : 1;                    // 0 is "start it again"
+        return 0;
+    }
+    if (now - u->turn_at < (wx ? u->turn_wx : u->turn_look) * 60000u) return 0;
+    u->turn_at = now ? now : 1;
+    if (!wx && !u->wx) return 0;                       // no forecast yet: the look stays a turn more
+    u->cfg.look = u->turn_was = (uint8_t)(wx ? u->turn_back : LOOK_WEATHER);
+    u->panel_open = 0;
+    u->wx_page = WXP_DIAL;                             // the weather comes on its dial
+    cmd->cfg = cmd->refetch = 1;                       // as a look changed by hand: kept, told, the planes asked for
+    return 1;
 }
 
 static void act(ui_t *u, int hit, int longp, int x, int y, ui_cmd_t *cmd)
@@ -750,8 +943,8 @@ static void act(ui_t *u, int hit, int longp, int x, int y, ui_cmd_t *cmd)
             return;
         }
         if (hit >= HIT_ROW && hit < HIT_ROW + SKY_MAX) { select_plane(u, u->order[hit - HIT_ROW]); return; }
-        if (hit == HIT_LOOK) {
-            next_look(u, cmd);
+        if (hit == HIT_LOOK || hit == HIT_LOOK_BACK) {   // the button's right half on, its left half back
+            set_look(u, cmd, hit == HIT_LOOK ? ui_look_after(u->cfg.look) : ui_look_before(u->cfg.look));
             if (RADAR_ROUND) u->menu_until = u->now + ROUND_MENU_MS;   // stays up for the next look
             return;
         }
@@ -961,14 +1154,8 @@ void ui_button(ui_t *u, int ev, ui_cmd_t *cmd)
 #if !RADAR_HAS_TOUCH
     /* no touch (the RPi LCD): a press steps through the planes on the scope, nearest first, and
      * past the last one lets go. held: the next range */
-    if (ev == 1) {
-        int at = -1, next = -1;
-        for (int k = 0; k < u->n_order; k++) if (u->snap.p[u->order[k]].icao == u->sel) at = k;
-        for (int k = at + 1; k < u->n_order && next < 0; k++) if (u->spot[u->order[k]].vis == 1) next = u->order[k];
-        select_plane(u, next);
-    } else {
-        next_range(u, cmd);
-    }
+    if (ev == 1) step_plane(u);
+    else next_range(u, cmd);
     return;
 #endif
     if (ev == 2) {
@@ -980,6 +1167,101 @@ void ui_button(ui_t *u, int ev, ui_cmd_t *cmd)
     next_range(u, cmd);
 }
 
+/* the keys of the e-paper boards: the dial nearer and further, pressed the next plane, held the watch
+ * list for it; MENU the next look, held ABOUT; EXIT lets the plane go and leaves a page */
+void ui_key_wait(ui_t *u, int key)
+{
+    u->key_last = (uint8_t)key;                        // its third of the keys' strip prints pressed in the next picture
+    u->key_at = u->now ? u->now : 1;
+}
+
+int ui_key_pend(ui_t *u, int key, uint32_t now, ui_cmd_t *cmd)
+{
+    if (u->view != VIEW_MAIN) return 0;
+    const int wx = u->cfg.look == LOOK_WEATHER;
+    int kind = PEND_NONE;
+    if (key == KEY_UP || key == KEY_DOWN) kind = wx ? PEND_PAGE : PEND_RANGE;
+    else if (key == KEY_MENU || (key == KEY_BACK && !sel_plane(u))) kind = PEND_LOOK;
+    if (kind == PEND_NONE) return 0;
+    if (u->pend_kind && (u->pend_kind != kind || (kind == PEND_LOOK && u->pend_key != key))) ui_pend_take(u, cmd);
+    if (u->pend_kind != kind) {                        // gathering starts from what is shown
+        u->pend_kind = (uint8_t)kind;
+        u->pend_range = u->cfg.range;
+        u->pend_page = u->wx_page;
+        u->pend_look = u->cfg.look;
+    }
+    const int d = key == KEY_UP ? -1 : 1;
+    if (kind == PEND_RANGE) u->pend_range = range_from(u->pend_range, d);
+    else if (kind == PEND_PAGE) u->pend_page = (uint8_t)((u->pend_page + WX_PAGES + d) % WX_PAGES);
+    else u->pend_look = (uint8_t)(key == KEY_MENU ? ui_look_after(u->pend_look) : ui_look_before(u->pend_look));
+    u->pend_key = (uint8_t)key;
+    u->pend_at = now ? now : 1;
+    u->key_at = 0;
+    return 1;
+}
+
+int ui_pend_take(ui_t *u, ui_cmd_t *cmd)
+{
+    const int kind = u->pend_kind;
+    u->pend_kind = PEND_NONE;
+    if (kind == PEND_RANGE && u->pend_range != u->cfg.range) {
+        u->cfg.range = u->pend_range;
+        cmd->cfg = cmd->refetch = 1;
+        return 1;
+    }
+    if (kind == PEND_PAGE && u->pend_page != u->wx_page) {
+        u->wx_page = u->pend_page;
+        return 1;
+    }
+    if (kind == PEND_LOOK && u->pend_look != u->cfg.look) {
+        set_look(u, cmd, u->pend_look);
+        return 1;
+    }
+    return 0;                                          // asked back to where it was: nothing to print
+}
+
+void ui_key(ui_t *u, int key, ui_cmd_t *cmd)
+{
+    u->key_at = 0;                                     // the press is taken: its third back to grey
+    if (u->view != VIEW_MAIN) {                        // ABOUT, or a page the site opened: back to the radar
+        if (key == KEY_BACK || key == KEY_MENU) u->view = VIEW_MAIN;
+        return;
+    }
+    const int wx = u->cfg.look == LOOK_WEATHER;        // no range and no planes there: the dial turns its pages
+    switch (key) {
+    case KEY_UP:
+        if (wx) step_wx_page(u, -1);                   // up: the page before
+        else step_range(u, cmd, -1);
+        break;
+    case KEY_DOWN:
+        if (wx) next_wx_page(u);
+        else step_range(u, cmd, 1);
+        break;
+    case KEY_OK:
+        if (!wx) step_plane(u);
+        break;
+    case KEY_OK_LONG:
+        for (int i = 0; i < u->snap.n && !wx; i++) {
+            if (u->sel && u->snap.p[i].icao == u->sel) {
+                watch_toggle(u, &u->snap.p[i], cmd);
+                break;
+            }
+        }
+        break;
+    case KEY_MENU:
+        next_look(u, cmd);
+        break;
+    case KEY_MENU_LONG:
+        u->view = VIEW_ABOUT;                          // the version, and the QR code to the site that sets it up
+        break;
+    case KEY_BACK:
+        u->sel = 0;
+        break;
+    default:
+        break;
+    }
+}
+
 /* --- draw one strip --- */
 
 #if RADAR_OVERLAY
@@ -988,6 +1270,12 @@ void ui_top_strip(ui_t *u, canvas_t *cv) { main_top(u, cv); }
 
 void ui_strip(ui_t *u, canvas_t *cv)
 {
+#if RADAR_EPAPER
+    if (paper_shown(u)) {                              // its own picture, its own cards (ui_paper.c)
+        paper_draw(u, cv);
+        return;
+    }
+#endif
     ui_lap(u, cv, -1);
     if (u->view != VIEW_MAIN || !square_look(u))       // the square map covers every pixel of it
         draw_background(cv, u->view == VIEW_MAIN || u->view == VIEW_CAL);   // pages of text read better on a plain ground

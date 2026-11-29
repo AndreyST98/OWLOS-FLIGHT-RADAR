@@ -194,13 +194,22 @@ void store_load_light(light_cfg_t *c)
 
 void store_save_light(const light_cfg_t *c) { save_blob("light", c, sizeof *c); }
 
+/* the radar's options: the "scope" blob as 0.16 wrote it, and TYPE as a byte of its own after it. a blob that
+ * grew would read as the defaults on a board flashed back to an older version, and lose them all */
+_Static_assert(SCOPE_OPT_KEPT == 12, "the \"scope\" blob is 12 bytes in every version before: new options go after it");
+
 void store_load_opt(scope_opt_t *o)
 {
-    if (load_blob(NS, "scope", o, sizeof *o) && o->version == SCOPE_OPT_VERSION) return;
-    scope_opt_defaults(o);
+    if (!load_blob(NS, "scope", o, SCOPE_OPT_KEPT) || o->version != SCOPE_OPT_VERSION) scope_opt_defaults(o);
+    uint8_t type = 0;
+    o->type = load_blob(NS, "labeltype", &type, sizeof type) && type <= 1 ? type : 0;
 }
 
-void store_save_opt(const scope_opt_t *o) { save_blob("scope", o, sizeof *o); }
+void store_save_opt(const scope_opt_t *o)
+{
+    save_blob("scope", o, SCOPE_OPT_KEPT);
+    save_blob("labeltype", &o->type, sizeof o->type);
+}
 
 int store_load_help(void)
 {
@@ -250,6 +259,18 @@ void store_save_night(int step)
     save_blob("night", &v, sizeof v);
 }
 
+int store_load_bl_pwm(void)
+{
+    uint8_t v = 0;
+    return load_blob(NS, "blpwm", &v, sizeof v) && v == 1;
+}
+
+void store_save_bl_pwm(int on)
+{
+    uint8_t v = on ? 1 : 0;
+    save_blob("blpwm", &v, sizeof v);
+}
+
 int store_load_alerts(void)
 {
     uint8_t v = WXA_ALL;                               // never set: all of them, as a fresh board has them
@@ -286,6 +307,40 @@ void store_save_names(int style)
 {
     uint8_t v = (uint8_t)style;
     save_blob("names", &v, sizeof v);
+}
+
+/* SET's WEATHER FOR and LOOK FOR, two bytes of minutes. never set, or one of them not a step of its own: the
+ * weather's turns off and the look's ready for them, as a fresh board has them */
+void store_load_turns(uint8_t *wx, uint8_t *look)
+{
+    uint8_t v[2] = { 0, TURN_LOOK_DEFAULT };
+    if (!load_blob(NS, "turns", v, sizeof v) || ui_turn_step(v[0], 0, 1) < 0 || ui_turn_step(v[1], 0, 0) < 0) {
+        v[0] = 0;
+        v[1] = TURN_LOOK_DEFAULT;
+    }
+    *wx = v[0];
+    *look = v[1];
+}
+
+void store_save_turns(int wx, int look)
+{
+    const uint8_t v[2] = { (uint8_t)wx, (uint8_t)look };
+    save_blob("turns", v, sizeof v);
+}
+
+/* SET's ON SCREEN, one byte, not in the LED's blob (a new version of that one reads as the defaults on a board
+ * flashed back): never set, or not 0 or 1, it is on */
+int store_load_screen_alarm(void)
+{
+    uint8_t v = 1;
+    if (!load_blob(NS, "ledscreen", &v, sizeof v) || v > 1) v = 1;
+    return v;
+}
+
+void store_save_screen_alarm(int on)
+{
+    const uint8_t v = (uint8_t)(on != 0);
+    save_blob("ledscreen", &v, sizeof v);
 }
 
 uint32_t store_load_ran(void)

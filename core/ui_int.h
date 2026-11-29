@@ -65,7 +65,11 @@ extern const theme_t *TH;
 #define BTN_Y    (GFX_H - 38)
 #define BTN_H    32
 #define BTN_W    ((PW - 13) / 3)
-#define LOOK_W   62           /* the look's button: top right of the scope, or of the square map */
+/* the look's button: top right of the scope, or of the square map. with touch an arrow at each end, each half a
+ * way round the looks (ui.c look_button): 14 wider, to the left, so the seven-letter names keep their size. the
+ * scaled screens write the name in a smooth font whose letters stand wider than the pixel font's: 18 there */
+#define LOOK_ARROW (RADAR_HAS_TOUCH ? (GFX_SCALED ? 9 : 7) : 0)
+#define LOOK_W   (62 + 2 * LOOK_ARROW)
 #define LOOK_H   20
 #define LOOK_Y   2
 #define DOTS_W   24           /* three dots, the panel in and out: the square map's, the radar's on a wide panel */
@@ -110,6 +114,7 @@ enum {
     HIT_BTN = 10,                  /* + panel button index */
     HIT_BAR = 20,                  /* + bottom bar button index */
     HIT_WXPAGE = 30,               /* the WEATHER look's dial or graph: its next page */
+    HIT_LOOK_BACK = 31,            /* the look's button, its left half: the look before. HIT_LOOK, the right half: the next */
     HIT_ROW = 40,                  /* + list row */
     HIT_SDEC = 100, HIT_SINC = 160, HIT_SBTN = 220,  /* setup rows: 60 at most (S_ROWS, ui_pages.c) */
     HIT_NET = 280,                 /* + a network on the WiFi page */
@@ -122,6 +127,11 @@ enum {
 #define RADAR_WEB 0                                    /* web/: the screen in a page, the board has the WiFi */
 #endif
 #define UI_WIFI_PAGE (RADAR_HAS_TOUCH && !RADAR_ROUND && !RADAR_WEB)
+/* the LED's events lit on the screen (ui_t.alarm): every board's own screen but paper, whose picture cannot
+ * blink, and the site's radar, which has no events of its own. SET has the events' rows where the LED or the
+ * screen shows them: LED's tab, ALARM's where there is no LED, the round's under DATA */
+#define UI_SCREEN_ALARM (!RADAR_EPAPER && !RADAR_WEB)
+#define UI_EVENTS (RADAR_HAS_LED || UI_SCREEN_ALARM)
 
 #define D2R (3.14159265f / 180.0f)
 #define BEAM_TURN_MS 6000u    /* the sweep goes round once in this */
@@ -134,6 +144,8 @@ float range_snap(float v);
 float range_step(float v, int dir);
 extern const char *const SERVER_NAME[FREE_SERVERS];
 extern const char *const LOOK_NAME[LOOKS];
+int ui_look_after(int look);                         /* MENU's next look: paper skips the flat MAP */
+int ui_look_before(int look);                        /* and EXIT's, the one before */
 /* the flat looks on a square screen: a map over the whole left side, north up, no compass round
  * it. the round glass keeps its disc in every look */
 static inline int square_look(const ui_t *u) { return !RADAR_ROUND && u->cfg.look != LOOK_RADAR && u->cfg.look != LOOK_WEATHER; }
@@ -169,6 +181,11 @@ void ui_lap(ui_t *u, const canvas_t *cv, int layer);  /* timing of the layers, s
 void chamfer_box(canvas_t *cv, int x, int y, int w, int h, uint32_t fill, int fill_a, uint32_t line, int line_a);
 void button(canvas_t *cv, int x, int y, int w, int h, const char *label, int state);   /* 0 normal, 1 lit, 2 pressed */
 void button_font(canvas_t *cv, int x, int y, int w, int h, const char *label, int state, const font_t *f);
+/* the look's button with its two arrows, and which half x is in (HIT_LOOK_BACK or HIT_LOOK). paper: the light map's */
+void look_button(const ui_t *u, canvas_t *cv, const char *name, int paper);
+int  look_hit(const ui_t *u, int x);
+/* what an alarm (ui_t.alarm) lights now, a face and its letters, the look's button and the round glass's rim. 0: none */
+int  alarm_colours(const ui_t *u, int paper, uint32_t *fill, uint32_t *ink);
 /* the classic look: things on the light map are light, rounded, inked dark */
 #define CL_PAPER RGB(250, 250, 247)
 #define CL_RIM   RGB(176, 181, 190)
@@ -189,8 +206,10 @@ const plane_t *sel_plane(const ui_t *u);
 int watched(const ui_t *u, const plane_t *p);         /* on the watch list */
 uint32_t alt_colour(const ui_t *u, const plane_t *p);
 void fmt_alt(const ui_t *u, const plane_t *p, char *buf, int sz, int short_form);
+void fmt_label(const ui_t *u, const plane_t *p, char *buf, int sz);   /* the label's second line: height or type */
 void fmt_height(const ui_t *u, int feet, char *buf, int sz);   /* in short: FL350, 4200, or metres */
 void fmt_dist(const ui_t *u, float km, char *buf, int sz);
+void sky_status(const ui_t *u, char *buf, int sz, int *bad);   /* where the planes come from and how fresh (ui_scope.c) */
 const char *compass8(float deg);
 
 /* the scope and the panel (ui_scope.c) */
@@ -210,6 +229,13 @@ static inline int menu_x(int i) { return SCX - (MENU_N * MENU_W + (MENU_N - 1) *
 void boot_banner(ui_t *u, canvas_t *cv);            /* the first seconds: the name, and which screen */
 void scope_frame(ui_t *u);
 void main_draw(ui_t *u, canvas_t *cv);
+int  range_can_step(const ui_t *u, int dir);          /* the dial's short list (ui.c) goes on nearer (-1) or further (1) */
+#if RADAR_EPAPER
+/* the e-paper's own main screen (ui_paper.c): the CLASSIC look as a printed chart, the weather's first page */
+int  paper_shown(const ui_t *u);                     /* this frame is the paper's own */
+void paper_frame(ui_t *u);                           /* once a frame, after scope_frame: labels, the sheet's news */
+void paper_draw(ui_t *u, canvas_t *cv);              /* a strip of it */
+#endif
 #if RADAR_OVERLAY
 void main_top(ui_t *u, canvas_t *cv);
 #define LAYER_BG  (cv->layer == UI_LAYER_BG)    /* drawing the frame in memory: no moving things */
@@ -240,12 +266,27 @@ void weather_draw(ui_t *u, canvas_t *cv);            /* a strip: reads the table
 void weather_close(void);                            /* another look: its tables go back to the heap */
 extern const char *const WX_PAGE_NAME[WX_PAGES];     /* what the toast says when a page comes */
 void next_wx_page(ui_t *u);                          /* a tap on the dial or the graph, or BOOT: the next page */
+void step_wx_page(ui_t *u, int d);                   /* the page after (d 1) or before (d -1): the paper's dial */
+/* the colour dial with the printed dial's column beside it in place of the panel (ui_weather.c wx_hud): the 480x320
+ * and the 320x240 screens */
+#define WX_HUD (RADAR_DISPLAY == DISPLAY_ST7796_480x320 || RADAR_DISPLAY == DISPLAY_ILI9486_480x320 || \
+                RADAR_DISPLAY == DISPLAY_FNK0104N_480x320 || \
+                RADAR_DISPLAY == DISPLAY_ILI9341_320x240 || RADAR_DISPLAY == DISPLAY_ES3C28P_320x240 || \
+                RADAR_DISPLAY == DISPLAY_NMCYDC5_320x240 || RADAR_DISPLAY == DISPLAY_CROWADV28_320x240 || \
+                RADAR_DISPLAY == DISPLAY_2432S032_320x240)
+#if RADAR_EPAPER
+int  weather_sheet_up(const ui_t *u);                /* the weather's first page is the printed dial (paper_style 1) */
+int  weather_paper_page(const ui_t *u);              /* the weather is the paper's own, all three pages (the 4.2"'s) */
+uint32_t weather_stamp(const ui_t *u);               /* what the printed weather shows: the forecast and the hour. 0: none */
+void weather_paper(ui_t *u, canvas_t *cv);           /* a strip of it */
+#endif
 enum { WXU_TEMP, WXU_PRES, WXU_WIND, WXU_RAIN };     /* the weather's units, SET's UNITS rows */
 int  wx_unit(const ui_t *u, int which);              /* the one in use: the setting, or home's country's (ui.h TEMP_* ...) */
 void wx_unit_text(const ui_t *u, int which, char *b, int sz);   /* SET's value: KM/H, or AUTO KM/H */
 void wx_unit_next(ui_t *u, int which);               /* SET's tap: the next one, AUTO after the last */
 
 /* the WiFi page and the keyboard (ui_wifi.c) */
+#if UI_WIFI_PAGE
 void wifi_open(ui_t *u, ui_cmd_t *cmd);            /* the networks, and look for them again */
 void wifi_draw(ui_t *u, canvas_t *cv);
 int  wifi_hit(const ui_t *u, int x, int y);
@@ -256,6 +297,21 @@ void watch_open(ui_t *u);                            /* the keyboard, for the wa
 void keys_draw(ui_t *u, canvas_t *cv);
 int  keys_hit(const ui_t *u, int x, int y);
 int  keys_repeats(const ui_t *u, int hit);           /* the key that rubs out goes on while held */
+void keys_act(ui_t *u, int hit, ui_cmd_t *cmd);
+#else
+/* no WiFi page here: nothing that can be reached calls these, and ui_wifi.c builds none of its own */
+static inline void wifi_open(ui_t *u, ui_cmd_t *cmd) { (void)u; (void)cmd; }
+static inline void wifi_draw(ui_t *u, canvas_t *cv) { (void)u; (void)cv; }
+static inline int  wifi_hit(const ui_t *u, int x, int y) { (void)u; (void)x; (void)y; return HIT_NONE; }
+static inline int  wifi_rows(const ui_t *u) { (void)u; return 0; }
+static inline void wifi_act(ui_t *u, int hit, ui_cmd_t *cmd) { (void)u; (void)hit; (void)cmd; }
+static inline void home_open(ui_t *u) { (void)u; }
+static inline void watch_open(ui_t *u) { (void)u; }
+static inline void keys_draw(ui_t *u, canvas_t *cv) { (void)u; (void)cv; }
+static inline int  keys_hit(const ui_t *u, int x, int y) { (void)u; (void)x; (void)y; return HIT_NONE; }
+static inline int  keys_repeats(const ui_t *u, int hit) { (void)u; (void)hit; return 0; }
+static inline void keys_act(ui_t *u, int hit, ui_cmd_t *cmd) { (void)u; (void)hit; (void)cmd; }
+#endif
 #define NET_H (GFX_H >= 320 ? 38 : 30)                /* a network's row */
 #define KB_Y0 (HEAD_H + (GFX_H >= 320 ? 50 : 42))     /* the keyboard's first row of keys */
 #define KB_RH ((BAR_Y - 4 - KB_Y0) / 4)               /* a row's height, four rows */
@@ -265,7 +321,6 @@ int  keys_repeats(const ui_t *u, int hit);           /* the key that rubs out go
 typedef struct { int x, y, w, h, bx, by, bw, bh, sc; } demo_box_t;
 demo_box_t demo_box(const ui_t *u);
 #endif
-void keys_act(ui_t *u, int hit, ui_cmd_t *cmd);
 
 /* ABOUT and the note on the main screen that the site has a newer version (ui_about.c) */
 void about_open(ui_t *u);                            /* from the view shown, BACK goes back there */

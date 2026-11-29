@@ -19,6 +19,11 @@ bool ESP32S3_Touch_LCD_7_7B_Board::_writeOut() {
 
 bool ESP32S3_Touch_LCD_7_7B_Board::begin() {
     if (_begun) return true;
+    if (_other) {   // (OWLOS) fork addition: another maker's board, the app has brought it up
+        _model = MODEL_OTHER;
+        _begun = true;
+        return true;
+    }
 
     Wire.begin();   // ThreadsafeWire on this board's SDA/SCL
     delay(50);
@@ -110,6 +115,7 @@ bool ESP32S3_Touch_LCD_7_7B_Board::exioPinMode(uint8_t io, uint8_t mode) {
 }
 
 void ESP32S3_Touch_LCD_7_7B_Board::lcdReset() {
+    if (_model == MODEL_OTHER) return;   // (OWLOS) fork addition: the app's
     exioWrite(EXIO_LCD_RST, LOW);
     delay(10);
     exioWrite(EXIO_LCD_RST, HIGH);
@@ -117,6 +123,7 @@ void ESP32S3_Touch_LCD_7_7B_Board::lcdReset() {
 }
 
 void ESP32S3_Touch_LCD_7_7B_Board::lcdBacklight(bool on) {
+    if (_model == MODEL_OTHER) return;   // (OWLOS) fork addition: the app's
     exioWrite(EXIO_LCD_BL, on ? HIGH : LOW);
 }
 
@@ -145,6 +152,7 @@ bool ESP32S3_Touch_LCD_7_7B_Board::setBacklightBrightness(uint8_t percent) {
 void ESP32S3_Touch_LCD_7_7B_Board::touchReset() {
     // Hold INT low while pulsing RST (EXIO1) low->high so the GT911 latches
     // the 0x5D I2C address, then release INT as an input.
+    if (_model == MODEL_OTHER) return;   // (OWLOS) fork addition: GPIO 4 is not the touch's there
     pinMode(TOUCH_INT_PIN, OUTPUT);
     digitalWrite(TOUCH_INT_PIN, LOW);
 

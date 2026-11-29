@@ -7,6 +7,121 @@ A version marked (beta) is offered on the site beside the stable one, which stay
 unless the beta is picked. Only a board that runs a beta hears of a newer beta.
 The line under each heading says the version in a few words, for the dial of versions on the site.
 
+## 0.17 (beta)
+
+A page beside the weather's dial, the plane's type in its label, a smooth sweep on the 5" CrowPanels, looks that take turns, two new boards.
+
+- The weather's dial has a new page beside it on the 2.8" and 3.5" boards, in place of the panel: a
+  column that follows the circle's curve. The clock and the date at its top, then how it feels, the
+  humidity, the air and the next sunrise or sunset; a warning in the one bright colour, a storm ahead;
+  a barometer, its needle at now, a thin hand where it stood a day ago, a mark where the forecast takes
+  it, and in red how far it falls by when. On the 3.5" a wind rose of the next day beside it and the coming days
+  at the foot; the 2.8" fits the same into less room, the wind as a row. On every colour board the
+  clouds round the dial are puffs, as many as the sky has.
+- The plane's type in its label (issue #12): SET, RADAR, TYPE puts `B738` where the label said the height.
+  A plane that has not said its type keeps its height there, and its colour says the height either way.
+  Off until set; GET and SET `type`, a chip on the site's VIEW tab and its console's `set`. Kept on the
+  board by itself: a board flashed back to an older version keeps its other radar options.
+- The sweep turns smoothly on the 5" CrowPanels (an owner's report), the Advance 5.0 (`crowadv50`) and the
+  plain 5.0 (`crow50`): they have the moving layer Michael Caldwell-Waller (chipguyhere) wrote for the
+  Waveshare 7" boards. What stands still is drawn only now and then, and the sweep, the planes and the
+  compass ring go over it as the panel is fed, so the sweep turns at the panel's own rate. Up to 0.16
+  these boards drew the whole picture again for every frame, a few frames a second, and the sweep moved
+  in steps. Experimental: no such board here, so it has not run on one yet. The touch keeps the alignment
+  it had, the colours their order; picking the other order by BOOT or from the site now restarts the
+  board. The Guition 5", the 7" CrowPanel and the 4.3" keep the old way for now.
+- The Waveshare 7" dims with the backlight mod an owner described (issue #15): a wire from GPIO 6, the J8
+  connector's sensor pin, to the backlight driver, the driver cut off the panel's DISP line. SET, VIEW,
+  DIMMING, GPIO 6 (or SET `bl_pwm`) puts a 1 kHz PWM there, and BACKLIGHT and NIGHT then dim the screen; the
+  expander still turns it on and off. SET's 10% is 28% on the pin, as the glass is hard to read under a
+  fifth. Off until set, and only on the Waveshare 7 build: without the mod GPIO 6 is a sensor's input. Not
+  run on a board here.
+- A build for the 3.2" CYD, ESP32-2432S032 (`esp2432s032`): ESP32, ST7789 320x240 IPS, in its R, C and N
+  versions. Experimental: the pins come from the maker's schematics and demos and from the board files in
+  rzeldent/platformio-espressif32-sunton, and it has not run on one yet. They are the 3.5" CYD's pins
+  with another screen, so the 3.5" build gave a garbled, flickering picture on it. RGB first, BGR behind
+  BOOT, inverted as an IPS panel is, the screen's bus in SPI mode 3 as the maker drives it. The stable has
+  no build for it, so the site flashes it the beta.
+- A build for the 3.5" Freenove FNK0104N (`fnk0104n`): ESP32-S3, ST77922 480x320 IPS on QSPI, the screen
+  chip's own touch, a WS2812 LED. Written and run on the board by LazyManJoe (pull request #17, issue #16):
+  the picture, the colours and the touch work there. The glass stands, so each strip of the picture is
+  turned on its way to it. The touch reads its whole table every time, and counts a finger lifted only
+  after 80 ms of nothing, or one tap gave two letters. Experimental, not run on one here. The stable has
+  no build for it, so the site flashes it the beta.
+- The look's button goes both ways (an owner's idea): its right half to the next look, its left half back
+  to the one before, an arrow at each end. Going back is one tap, not a whole round. The button is a
+  little wider, to the left, so WEATHER and CLASSIC keep their size beside the arrows. Boards without
+  touch keep the button as it was.
+- The weather and the look take turns by themselves (the same owner's idea): SET, VIEW, WEATHER FOR (off,
+  1, 2, 3, 5 or 10 minutes) and LOOK FOR (1 to 60 minutes). The weather comes on its dial for its
+  minutes, then the look that was up, RADAR, MAP or CLASSIC, for its own, and round again. A touch,
+  BOOT, a key, a picked plane or another page starts the count again; a look changed by hand, on the
+  board or from the site, is the one it goes back to. Without a forecast yet the look stays. Off until
+  set; GET and SET `wx_for` and `look_for`, the site's VIEW tab and its console's `set` too. Kept on
+  the board by themselves: a board flashed back to an older version keeps every other setting.
+- The LED lights again. Since 0.16 a counter named like the brightness hid it: each event's colour went
+  out at its place in the order instead, an emergency at nothing and the rest at 1 to 6 of 255, and
+  only TEST lit it.
+- What lights the LED lights the screen too (an owner's idea: the CYDs' LED is on the back, out of
+  sight): the look's button fills with the event's colour and blinks with it, its name in dark letters;
+  the round glass lights its rim. SET, LED, ON SCREEN, on by itself; GET and SET `led_screen`, a chip
+  on the site's VIEW tab and its console's `set`. The boards with no LED get the same rows on an ALARM
+  tab (the round glass under DATA), so their screens say an emergency, a watched plane or a weather
+  warning now too. A blink shorter than 0.4 s is 0.4 s on a screen. Not on e-paper.
+- A pass over all the code before the beta, and what it found mended:
+  - A map tile whose row said a filter PNG has not wrote past the end of the decoder's row. The tile is
+    kept, so a broken or made-up one crashed the board at every start. It is now refused like any bad tile,
+    and the decoding stops as soon as the picture is out.
+  - The site checks that a build is for the chip on the cable before it writes anything: picked from the
+    list of all boards, an S3 build could be written into an ESP32, and the board stayed dark.
+  - What a device says when the site asks who it is is taken only in its own shape. A device could put
+    markup there, and the page kept and ran it at every visit.
+  - FORGET on the site's SETUP tab quotes the network's name: one with an apostrophe failed, and a name
+    with a `;` in it ran what came after it in the site's console.
+  - The forecast's reader stopped on a cut answer only after stepping past its end. A forecast without all
+    its days is refused (the one before stays), as is a pressure outside 800 to 1200 hPa or rain under 0.
+  - A plane with no number for its place (NaN, infinity) held its slot for good and lit ANY NEAR. Such
+    numbers are now taken as not heard.
+  - On the 5.79" e-paper the map was refused tile by tile and every tile was downloaded again each 15 s.
+    The 10.1" and the Tab5 left the edges of the square map empty at some ranges: up to 64 tiles now.
+  - A tile over 160 KB was downloaded whole every 15 s and held back the tiles after it. It is left out.
+  - After 49.7 days on, the board's millisecond clock comes round: the first seconds after power on came
+    back (BOOT then switched the 2.8" CYD's screen and kept it), the touch went deaf for a moment, an old
+    alarm lit again, and how long the board had run was written to its flash every 10 seconds. None of
+    that now.
+  - The demo, after days with WiFi, stepped every 5 seconds of them when the WiFi went, all at once.
+  - The round glass's alarm rim is drawn as two spans a row, not as a circle of 90 lines in every strip.
+  - A forecast more than two hours old is shown as none. With the WiFi or the weather's server gone for
+    hours, the warnings spoke of hours already past and NOW stood an hour or more wrong.
+  - The map kept 22 rows of a tile while it gathered the names, and walked 3 rows past them, into the
+    newest rows' places: holes in tall names, lost accents, bits of letters 22 pixels off. It keeps 25.
+  - A setting sent from the site wrote all the settings back as they were when it came, and so undid what
+    happened meanwhile: the home's town just found, or a network just picked on the screen, which was
+    then gone after a restart. Now it changes only what it names.
+  - After the WiFi is lost the board waits 2 seconds before it tries again on a timer, not in the WiFi's
+    own task: the other WiFi news no longer waits behind it.
+  - The picked plane's conflict line could join two other planes for a second after a plane went.
+  - The plane list scrolled past its last row, when planes went, showed an empty page till a drag.
+  - The site: the password question of `wifi add` goes with Escape or Ctrl+C (the next line typed went
+    to the board as the password); flashing all the boards stops and says so when one fails; a second
+    flash waits for the first; a board's picture is not drawn while it is scrolled out of sight, and a
+    board's twin starts only when it is wanted (16 MB each); a map tile that never comes is given up
+    after 15 s; the page is not published without the radar picture it connects boards through.
+  - The map of boards counts a flash only for a version the site has published, and an IPv6 address by
+    its /64 in its limit: made-up versions could fill the counts and stop real ones being counted.
+  - The 5" Tab5 takes its 92 KB of spare strips only when its picture turner is not there; the RPi
+    LCD no longer writes to nothing when its strip found no memory at the start.
+  - Faster: the board's settings line is made under the lock and printed after it, and the USB line
+    has a 4 KB buffer of its own, so printing no longer holds a core while the cable takes it at
+    115200 baud; the weather dial works the sun out for 25 hours, not 360 degrees, every minute; the
+    barometer, and every plane, is passed over in the strips of the screen it is not in; the radar
+    disc's two tables are made once, not in every strip; on the big boards the watch list's server
+    keeps a connection of its own; the 3.5" no longer tries every frame to give its second core
+    memory it has not got in one piece.
+  - Smaller: the WiFi page and its keyboard are not built where they can't be reached (the round
+    glass, the RPi LCD, e-paper), nor the e-paper's keys where there are none: 5.6 KB of the round
+    board's short flash.
+
 ## 0.16
 
 WEATHER, the fourth look, your own units, a screen that dims at night, planes that glide, a clearer map.

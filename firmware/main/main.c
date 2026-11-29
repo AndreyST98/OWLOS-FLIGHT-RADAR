@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "button.h"
+#include "keys.h"
 #include "console.h"
 #include "demo.h"
 #include "display.h"
@@ -35,6 +36,9 @@ volatile uint32_t g_busy;                              // TEMP (busy.h): here, a
 #endif
 #ifdef PIN_AMP_EN
 #include "driver/gpio.h"
+#endif
+#if DISP_EPD
+#include "paper.h"
 #endif
 
 #include "esp_heap_caps.h"
@@ -65,6 +69,7 @@ static fr_cfg_t          s_cfg;        // the settings in use: the screen change
 static secrets_t         s_sec;
 static nets_t            s_nets;       // the networks it remembers, the first is the one in s_sec
 static SemaphoreHandle_t s_lock;
+static SemaphoreHandle_t s_say;                        // say_cfg's line, made by two tasks
 static TaskHandle_t      s_fetch;
 static CORE_BIG ui_t     s_ui;
 static volatile int      s_cfg_new;    // the site sent settings: the screen takes s_cfg
@@ -215,11 +220,13 @@ static void *iram_first(size_t bytes)
 static CORE_BIG map_t      s_map;
 static CORE_BIG map_plan_t s_plan;
 static int        s_map_read;          // tiles that went into s_map
-static uint32_t   s_map_done;          // and which of the plan's, a bit each
+static uint64_t   s_map_done;          // and which of the plan's, a bit each
 static uint32_t   s_map_try;           // when it last asked for missing ones
 static float      s_fail_kpx;          // a new picture that could not be made: its scale, and when, so it is
 static uint32_t   s_fail_at;           // asked for again 15 s on and not in every round
-_Static_assert(MAP_TILES_MAX <= 32, "a bit a tile in s_map_done");
+static uint8_t    s_map_look = 0xFF;   // the look it was last asked for in
+static uint8_t    s_map_again;         // the look changed in the round before: this round may ask again too
+_Static_assert(MAP_TILES_MAX <= 64, "a bit a tile in s_map_done");
 
 static void map_service(const fr_cfg_t *c)
 {
@@ -228,11 +235,24 @@ static void map_service(const fr_cfg_t *c)
     int w, h, disc;
     ui_ground_size(c, &w, &h, &disc);                       // the look sets its size: the whole screen or the disc
     int same = s_map.ready && s_map.lat == c->lat && s_map.lon == c->lon && s_map.kpx == kpx && s_map.w == w && s_map.h == h;
-    if (same && (s_map_read == s_plan.ntiles || now_ms() - s_map_try < 15000u)) return;
+    /* a map not whole, or not made, tried while another look was up: asked again at once when the look changes,
+     * not 15 s on. WEATHER keeps the radar's map ready, and on the 2.8" since 0.17's weather page its tables hold the
+     * memory a tile is read in: a map asked for there (a new range, the board starting on WEATHER) came with none of
+     * its tiles, and the radar stood without its ground for 15 s after the weather (bench, 2026-11-29). and the round
+     * after too: the look change wakes this task at once, and the screen may not have given the weather's tables back
+     * yet (seen: 0 of 2 tiles right after the change, with 47 KB free) */
+    const int look_new = c->look != s_map_look, from_weather = look_new && s_map_look == LOOK_WEATHER;
+    const int again = look_new || s_map_again;
+    s_map_again = (uint8_t)look_new;
+    s_map_look = c->look;
+    if (same && (s_map_read == s_plan.ntiles || (!again && now_ms() - s_map_try < 15000u))) return;
     /* a new picture that could not be made last time (none of its tiles, or no memory for it): asked
      * for again 15 s on. each try costs TLS handshakes, and on the 3.5" every 5 s of them cut the
      * memory into pieces the tiles then could not use */
-    if (!same && s_fail_at && s_fail_kpx == kpx && now_ms() - s_fail_at < 15000u) return;
+    if (!same && s_fail_at && s_fail_kpx == kpx && !again && now_ms() - s_fail_at < 15000u) return;
+    /* the weather's tables go back to the heap on the screen's next frame (ui_weather.c weather_frame), and the look
+     * change woke this task before it: a few frames on even the slowest boards first */
+    if (from_weather) vTaskDelay(pdMS_TO_TICKS(500));
     if (!same) map_plan(&s_plan, c->lat, c->lon, kpx, w, h, disc);   // a retry asks for the same tiles again
     s_map_try = now_ms();
     int kept = tiles_fetch(s_plan.tiles, s_plan.ntiles);      // the missing ones, when the WiFi is up
@@ -265,16 +285,16 @@ static void map_service(const fr_cfg_t *c)
     int read = 0, oom = 0, bad = 0;
     for (int k = 0; k < s_plan.ntiles; k++) {
         tile_src_t src;
-        if (!(s_map_done & 1u << k) && tiles_open(&s_plan.tiles[k], &src)) {
-            int r = map_tile(&s_map, &s_plan, k, tiles_read, &src);
-            if (r == PNG_OK) s_map_done |= 1u << k;
+        if (!(s_map_done & 1ull << k) && tiles_open(&s_plan.tiles[k], &src)) {
+            int r = map_tile(&s_map, &s_plan, k, tiles_read, &src);   // MAP_NOT_NOW: kept, read next round
+            if (r == PNG_OK) s_map_done |= 1ull << k;
             oom |= r == PNG_NO_MEMORY;
             if (r == PNG_BAD) {                                // kept but not readable: it was asked for again
                 tiles_drop(&s_plan.tiles[k]);                  // never, and the map kept its hole for good
                 bad++;
             }
         }
-        read += (s_map_done >> k) & 1;
+        read += (int)((s_map_done >> k) & 1u);
     }
     map_end(&s_map, &s_plan);
     if (oom) ESP_LOGW(TAG, "map: no memory to read a tile in, heap %u, largest %u",
@@ -533,6 +553,11 @@ static volatile int      s_backlight_new;  // the site changed it: the screen ta
 /* SET's NIGHT or the site: 0 off, else the step the light goes down to while the sun is down at home */
 static uint8_t           s_night;          // store_load_night. under s_lock
 static volatile int      s_night_new;      // the site changed it: the screen takes it
+#if RADAR_BL_GPIO6
+/* SET's DIMMING or SET bl_pwm: the Waveshare 7's backlight mod, PWM on GPIO 6 (config.h), off till set */
+static uint8_t           s_bl_pwm;         // store_load_bl_pwm. under s_lock
+static volatile int      s_bl_pwm_new;     // the console changed it: the screen takes it
+#endif
 /* the weather's warnings shown, SET's ALERT rows or the site: 1 << WXA_* (core/weather.h), kept like help */
 static uint8_t           s_alerts;         // store_load_alerts. under s_lock
 static volatile int      s_alerts_new;     // the site changed it: the screen takes it
@@ -542,6 +567,12 @@ static volatile int      s_units_new;      // the site changed them: the screen 
 /* the map's names on the dark looks, SET's MAP NAMES or the site: NAMES_* (core/ui.h), kept like help */
 static uint8_t           s_names;          // store_load_names. under s_lock
 static volatile int      s_names_new;      // the site changed it: the screen takes it
+/* the weather and the look taking turns, SET's WEATHER FOR and LOOK FOR or the site: minutes (core/ui.c ui_turn) */
+static uint8_t           s_turn_wx, s_turn_look;   // store_load_turns. under s_lock
+static volatile int      s_turns_new;      // the site changed them: the screen takes them
+/* SET's ON SCREEN or the site's led_screen: the LED's events light the screen too (core/ui.h screen_alarm) */
+static uint8_t           s_screen_alarm = 1;   // store_load_screen_alarm. under s_lock
+static volatile int      s_screen_alarm_new;   // the site changed it: the screen takes it
 
 static const char *board_name(void);
 
@@ -751,6 +782,11 @@ static void watch_lookup(sky_reader_t *rd, int planes_server)
 #define SKY_OUT_MS 60000u
 static volatile uint32_t s_sky_until;                  // now_ms till which it goes out
 static volatile uint32_t s_pick;                       // OWLOS PICK from the page: the plane picked there
+#if DISP_EPD
+static volatile int      s_key_said;                   // OWLOS KEY: a key as if pressed, the next pass takes it
+static uint8_t           s_key_wait[4];                // keys pressed, their third of the strip printed black first
+static int               s_key_n, s_key_shown;         // how many; the picture with them black is out
+#endif
 static volatile int      s_pick_new;
 static uint32_t          s_sel_told;                   // the picked plane the page knows of
 static volatile int      s_wxpage_told = -1;           // the WEATHER look's page the page knows of, -1: tell it again (a GET)
@@ -1058,14 +1094,23 @@ static const char *json_esc(const char *s, char *out, int cap)
 
 static void say_cfg(void)
 {
-    /* static, and used only under the lock: the site's line and the screen both say this. a GET says it on
+    /* static, and used only under s_say: the site's line and the screen both say this. a GET says it on
      * the console's task, 4 KB of stack, and this printf of fifty fields needs much of it: with these on
-     * the stack too, a GET overflowed it and the board restarted (2026-11-18, the CYD and the 3.5") */
-    static char ssid[70], place[84], country[68], watch[WATCH_TEXT], dim[40], units[112], nets[NETS_KEPT * 72];
+     * the stack too, a GET overflowed it and the board restarted (2026-11-18, the CYD and the 3.5").
+     * the line is made under the lock and printed after it: printed under it, the screen and the fetch
+     * waited ~90 ms at 115200 baud for every GET and every step of a held + (the 2026-11-27 review) */
+    static char ssid[70], place[84], country[68], watch[WATCH_TEXT], dim[48], units[112], turns[64], nets[NETS_KEPT * 72];
+    static char line[2048];
+    if (s_say) xSemaphoreTake(s_say, portMAX_DELAY);
     lock();
+    const int nt = snprintf(turns, sizeof turns, ",\"wx_for\":%d,\"look_for\":%d", s_turn_wx, s_turn_look);   // the weather's turns, minutes
+    if (!RADAR_EPAPER) snprintf(turns + nt, sizeof turns - (size_t)nt, ",\"led_screen\":%d", s_screen_alarm);   // and ON SCREEN: paper has none
     dim[0] = 0;
 #if RADAR_HAS_DIM
     snprintf(dim, sizeof dim, ",\"backlight\":%d,\"night\":%d", s_backlight, s_night);   // only where the light turns down: the site shows them then
+#endif
+#if RADAR_BL_GPIO6
+    snprintf(dim + strlen(dim), sizeof dim - strlen(dim), ",\"bl_pwm\":%d", s_bl_pwm);   // the Waveshare 7's mod: dims on GPIO 6
 #endif
     /* the weather's units, 0 each home's country's own, and that country's two letters ("" not known yet): the site
      * shows what AUTO is. made here, not in the printf: its arguments are what fills the console's stack */
@@ -1077,23 +1122,25 @@ static void say_cfg(void)
         at += snprintf(nets + at, sizeof nets - (size_t)at, "%s\"%s\"", i ? "," : "", json_esc(s_nets.n[i].ssid, ssid, sizeof ssid));
     int led = 0;                                       // the LED's events as bits: 1 sos, 2 in range, 4 take-off, 8 landing, 16 near, 32 no data, 64 weather
     for (int ev = 0; ev < LIGHT_EVENTS; ev++) led |= s_light_cfg.on[ev] ? 1 << ev : 0;
-    printf("OWLOS CFG {\"ssid\":\"%s\",\"nets\":[%s],\"lat\":%.5f,\"lon\":%.5f,\"place\":\"%s\",\"country\":\"%s\",\"src\":\"%s\",\"key\":%s,"
+    snprintf(line, sizeof line, "OWLOS CFG {\"ssid\":\"%s\",\"nets\":[%s],\"lat\":%.5f,\"lon\":%.5f,\"place\":\"%s\",\"country\":\"%s\",\"src\":\"%s\",\"key\":%s,"
            "\"up\":%d,\"flip\":%d,\"theme\":%d,\"look\":%d,\"map\":%d,\"ground\":%d,\"watch\":\"%s\","
-           "\"vectors\":%d,\"beam_step\":%d,\"clock\":%d,\"block\":%d,\"autopilot\":%d,\"lost\":%d,\"conflict\":%d,"
+           "\"vectors\":%d,\"beam_step\":%d,\"clock\":%d,\"block\":%d,\"autopilot\":%d,\"lost\":%d,\"conflict\":%d,\"type\":%d,"
            "\"fl_lo\":%d,\"fl_hi\":%d,\"utc\":%u,"
            "\"led\":%d,\"led_level\":%d,\"led_hold\":%d,\"led_near\":%d,\"led_red\":%d,\"version\":\"%s\",\"newest\":\"%s\","
            "\"uptime\":%u,\"ran\":%u,\"reset\":\"%s\",\"screen\":%d,"
-           "\"range\":%.2f,\"dist_unit\":%d,\"alt_unit\":%d,\"labels\":%d,\"help\":%d,\"bare\":%d,\"alerts\":%d,\"names\":%d%s%s}\n",
+           "\"range\":%.2f,\"dist_unit\":%d,\"alt_unit\":%d,\"labels\":%d,\"help\":%d,\"bare\":%d,\"alerts\":%d,\"names\":%d%s%s%s}\n",
            json_esc(s_sec.ssid, ssid, sizeof ssid), nets, (double)s_cfg.lat, (double)s_cfg.lon,
            json_esc(s_cfg.place, place, sizeof place), json_esc(s_cfg.country, country, sizeof country),
            s_cfg.source == SRC_FR24 ? "fr24" : "free", s_sec.key[0] ? "true" : "false", s_cfg.up, s_cfg.flip,
            s_cfg.theme, s_cfg.look, s_cfg.map, s_cfg.ground, watch, s_opt.vectors, s_opt.beam_step, s_opt.clock,
-           s_opt.block, s_opt.autopilot, s_opt.lost, s_opt.conflict, s_opt.fl_lo, s_opt.fl_hi,
+           s_opt.block, s_opt.autopilot, s_opt.lost, s_opt.conflict, s_opt.type, s_opt.fl_lo, s_opt.fl_hi,
            (unsigned)net_utc(), led, s_light_cfg.level, s_light_cfg.hold,
            light_near_units(&s_light_cfg), light_red_gpio(&s_light_cfg), FLIGHT_VERSION, s_newest,
-           (unsigned)(now_ms() / 1000u), (unsigned)s_ran_s, s_reset, s_screen,
-           (double)s_cfg.range, s_cfg.dist_unit, s_cfg.alt_unit, s_cfg.labels, s_help, s_bare, s_alerts, s_names, dim, units);
+           (unsigned)(esp_timer_get_time() / 1000000), (unsigned)s_ran_s, s_reset, s_screen,   // uptime past 49.7 days too
+           (double)s_cfg.range, s_cfg.dist_unit, s_cfg.alt_unit, s_cfg.labels, s_help, s_bare, s_alerts, s_names, dim, units, turns);
     unlock();
+    fputs(line, stdout);
+    if (s_say) xSemaphoreGive(s_say);
 }
 
 /* the list changed: its first network is what the secrets keep, the others are saved here */
@@ -1111,6 +1158,10 @@ static const char *board_name(void)
     return "ili9341";
 #elif RADAR_DISPLAY == DISPLAY_ST7796_480x320
     return "st7796";
+#elif RADAR_DISPLAY == DISPLAY_2432S032_320x240
+    return "esp2432s032";
+#elif RADAR_DISPLAY == DISPLAY_FNK0104N_480x320
+    return "fnk0104n";
 #elif RADAR_DISPLAY == DISPLAY_ILI9486_480x320
     return "ili9486";
 #elif RADAR_DISPLAY == DISPLAY_GC9A01_240x240
@@ -1121,6 +1172,10 @@ static const char *board_name(void)
     return "nmcydc5";
 #elif RADAR_DISPLAY == DISPLAY_ZLX2_320x240
     return "zlx2";
+#elif RADAR_DISPLAY == DISPLAY_EPD_400x300
+    return "epd400";
+#elif RADAR_DISPLAY == DISPLAY_EPD_792x272
+    return "epd792";
 #elif RADAR_DISPLAY == DISPLAY_CROWADV28_320x240
     return "crowadv28";
 #elif RADAR_DISPLAY == DISPLAY_CROWADV50_800x480
@@ -1158,6 +1213,68 @@ static void say_ready(void)
     printf("OWLOS READY flight-radar %s %s %02x%02x%02x%02x%02x%02x\n", FLIGHT_VERSION, board_name(), m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
+/* a SET's fields on settings: only those it names change. each is run on a copy to check and log, and again
+ * under the lock on the settings as they are then. set_cfg: 1 when it moved home (lat or lon) */
+static int set_cfg(const char *j, fr_cfg_t *c, int has_key)
+{
+    double v;
+    char src[8];
+    int home = 0;
+    if (json_num(j, "lat", &v)) { c->lat = (float)v; home = 1; }
+    if (json_num(j, "lon", &v)) { c->lon = (float)v; home = 1; }
+    const int named = json_str(j, "place", c->place, sizeof c->place);
+    const int land = json_str(j, "country", c->country, sizeof c->country);
+    if (home && !named) c->place[0] = 0;                    // a new home without a name: the board asks OSM for it
+    if (home && !land) c->country[0] = 0;
+    if (json_str(j, "src", src, sizeof src)) c->source = !strcmp(src, "fr24") ? SRC_FR24 : SRC_FREE;
+    if (c->source == SRC_FR24 && !has_key) c->source = SRC_FREE;
+    // how the screen shows it: a board without touch has no other way to these
+    if (json_num(j, "up", &v)) c->up = (int16_t)((((int)lround(v)) % 360 + 360) % 360);
+    if (json_num(j, "flip", &v)) c->flip = v != 0;
+    if (json_num(j, "theme", &v) && v >= 0 && v < UI_THEMES) c->theme = (uint8_t)v;
+    if (json_num(j, "look", &v) && v >= 0 && v < LOOKS) c->look = (uint8_t)v;
+    if (json_num(j, "map", &v)) c->map = v != 0;
+    if (json_num(j, "ground", &v)) c->ground = v != 0;
+    // what the page's radar changes besides those
+    if (json_num(j, "range", &v) && v >= RANGE_MIN && v <= RANGE_MAX) c->range = (float)v;
+    if (json_num(j, "dist_unit", &v) && v >= 0 && v <= DIST_MI) c->dist_unit = (uint8_t)v;
+    if (json_num(j, "alt_unit", &v) && v >= 0 && v <= ALT_M) c->alt_unit = (uint8_t)v;
+    if (json_num(j, "labels", &v)) c->labels = v != 0;
+    return home;
+}
+
+// the radar's options: 1 when any came
+static int set_opt(const char *j, scope_opt_t *o)
+{
+    double v;
+    int opted = 0;
+    const struct { const char *name; uint8_t *on; } SWITCHES[] = {
+        { "vectors", &o->vectors }, { "beam_step", &o->beam_step }, { "clock", &o->clock }, { "block", &o->block },
+        { "autopilot", &o->autopilot }, { "lost", &o->lost }, { "conflict", &o->conflict }, { "type", &o->type },
+    };
+    for (size_t i = 0; i < sizeof SWITCHES / sizeof SWITCHES[0]; i++)
+        if (json_num(j, SWITCHES[i].name, &v)) { *SWITCHES[i].on = v != 0; opted = 1; }
+    if (json_num(j, "fl_lo", &v) && v >= 0 && v <= SCOPE_FL_MAX) { o->fl_lo = (int16_t)v; opted = 1; }
+    if (json_num(j, "fl_hi", &v) && v >= 0 && v <= SCOPE_FL_MAX) { o->fl_hi = (int16_t)v; opted = 1; }
+    return opted;
+}
+
+// the LED: its events as bits (say_cfg), how bright, how long, how near, the red one's pin. 1 when any came
+static int set_light(const char *j, light_cfg_t *l)
+{
+    double v;
+    int lit = 0, k;
+    if (json_num(j, "led", &v) && v >= 0 && v < (1 << LIGHT_EVENTS)) {
+        for (int ev = 0; ev < LIGHT_EVENTS; ev++) l->on[ev] = ((int)v >> ev) & 1;
+        lit = 1;
+    }
+    if (json_num(j, "led_level", &v) && v >= 0 && v < LIGHT_LEVELS) { l->level = (uint8_t)v; lit = 1; }
+    if (json_num(j, "led_hold", &v) && v >= 0 && v < LIGHT_HOLDS) { l->hold = (uint8_t)v; lit = 1; }
+    if (json_num(j, "led_near", &v) && (k = light_near_index((int)v)) >= 0) { l->near = (uint8_t)k; lit = 1; }   // 1, 2, 5 or 10
+    if (json_num(j, "led_red", &v) && (k = light_red_index((int)v)) >= 0) { l->red = (uint8_t)k; lit = 1; }      // GPIO 4 or 22
+    return lit;
+}
+
 static void on_line(const char *line)
 {
     if (!strncmp(line, "OWLOS HELLO", 11)) { say_ready(); return; }
@@ -1188,6 +1305,26 @@ static void on_line(const char *line)
         return;
     }
     if (!strcmp(line, "OWLOS SKY OFF")) { s_sky_until = 0; return; }
+#if DISP_EPD
+    if (!strncmp(line, "OWLOS KEY ", 10)) {            // a key of the e-paper's as if pressed (ui.h KEY_*): a test needs no finger
+        const int k = atoi(line + 10);
+        if (k > KEY_NONE && k <= KEY_BACK) s_key_said = k;
+        return;
+    }
+    if (!strncmp(line, "OWLOS PAPER ", 12)) {          // the sheet's tones (paper.h paper_style), till a reset: to set two side by side
+        paper_style = atoi(line + 12) ? 1 : 0;
+        return;
+    }
+    // finding the panel's greys: the test bands; "OWLOS EPDLUT 197 81" a byte of its grey waveform (epd.c), no value: all back
+    if (!strcmp(line, "OWLOS EPDTEST")) { disp_grey_test(); return; }
+    if (!strncmp(line, "OWLOS EPDLUT ", 13)) {
+        char *end;
+        const long i = strtol(line + 13, &end, 10);
+        if (end == line + 13 || *end != ' ') { disp_lut_poke(0, -1); return; }   // no byte given: all back
+        disp_lut_poke((int)i, (int)strtol(end + 1, NULL, 16));
+        return;
+    }
+#endif
     if (!strncmp(line, "OWLOS PICK ", 11)) {           // a plane tapped on the page, 0: let go
         s_pick = (uint32_t)strtoul(line + 11, NULL, 16);
         s_pick_new = 1;
@@ -1195,53 +1332,30 @@ static void on_line(const char *line)
     }
     if (strncmp(line, "OWLOS SET ", 10)) return;
     const char *j = line + 10;
-    secrets_t sec;
+    /* sec and nets (below) are 1.2 KB: static, off the console task's 4 KB stack, where a GET's printf runs on top
+     * of this frame (the 2026-11-27 review). one line at a time (console.c's s_one), wiped at the end */
+    static secrets_t sec;
     fr_cfg_t c;
     lock();
     sec = s_sec;
     c = s_cfg;
     unlock();
     double v;
-    char src[8];
-    int wifi = 0, home = 0;
+    int wifi = 0;
     if (json_str(j, "ssid", sec.ssid, sizeof sec.ssid)) wifi = 1;
     if (json_str(j, "pass", sec.pass, sizeof sec.pass)) wifi = 1;
     char forget[33] = "";
     json_str(j, "forget", forget, sizeof forget);
-    json_str(j, "key", sec.key, sizeof sec.key);
-    if (json_num(j, "lat", &v)) { c.lat = (float)v; home = 1; }
-    if (json_num(j, "lon", &v)) { c.lon = (float)v; home = 1; }
-    int named = json_str(j, "place", c.place, sizeof c.place);
-    int land = json_str(j, "country", c.country, sizeof c.country);
-    if (home && !named) c.place[0] = 0;                    // a new home without a name: the board asks OSM for it
-    if (home && !land) c.country[0] = 0;
-    if (json_str(j, "src", src, sizeof src)) c.source = !strcmp(src, "fr24") ? SRC_FR24 : SRC_FREE;
-    if (c.source == SRC_FR24 && !sec.key[0]) c.source = SRC_FREE;
-    // how the screen shows it: a board without touch has no other way to these
-    if (json_num(j, "up", &v)) c.up = (int16_t)((((int)lround(v)) % 360 + 360) % 360);
-    if (json_num(j, "flip", &v)) c.flip = v != 0;
-    if (json_num(j, "theme", &v) && v >= 0 && v < UI_THEMES) c.theme = (uint8_t)v;
-    if (json_num(j, "look", &v) && v >= 0 && v < LOOKS) c.look = (uint8_t)v;
-    if (json_num(j, "map", &v)) c.map = v != 0;
-    if (json_num(j, "ground", &v)) c.ground = v != 0;
-    // what the page's radar changes besides those
-    if (json_num(j, "range", &v) && v >= RANGE_MIN && v <= RANGE_MAX) c.range = (float)v;
-    if (json_num(j, "dist_unit", &v) && v >= 0 && v <= DIST_MI) c.dist_unit = (uint8_t)v;
-    if (json_num(j, "alt_unit", &v) && v >= 0 && v <= ALT_M) c.alt_unit = (uint8_t)v;
-    if (json_num(j, "labels", &v)) c.labels = v != 0;
+    const int keyed = json_str(j, "key", sec.key, sizeof sec.key);
+    /* what the SET says is put on a copy here, to check it and to log it, and again under the lock on the settings
+     * as they are then (set_cfg, set_opt, set_light): written back whole, the copy taken here undid what another
+     * task did meanwhile - geocode's town, the screen's WiFi page (the 2026-11-27 review) */
+    const int home = set_cfg(j, &c, sec.key[0] != 0);
     scope_opt_t opt;                                   // the radar's options
     lock();
     opt = s_opt;
     unlock();
-    int opted = 0;
-    const struct { const char *name; uint8_t *on; } SWITCHES[] = {
-        { "vectors", &opt.vectors }, { "beam_step", &opt.beam_step }, { "clock", &opt.clock }, { "block", &opt.block },
-        { "autopilot", &opt.autopilot }, { "lost", &opt.lost }, { "conflict", &opt.conflict },
-    };
-    for (size_t i = 0; i < sizeof SWITCHES / sizeof SWITCHES[0]; i++)
-        if (json_num(j, SWITCHES[i].name, &v)) { *SWITCHES[i].on = v != 0; opted = 1; }
-    if (json_num(j, "fl_lo", &v) && v >= 0 && v <= SCOPE_FL_MAX) { opt.fl_lo = (int16_t)v; opted = 1; }
-    if (json_num(j, "fl_hi", &v) && v >= 0 && v <= SCOPE_FL_MAX) { opt.fl_hi = (int16_t)v; opted = 1; }
+    const int opted = set_opt(j, &opt);
     if (json_num(j, "help", &v) && v >= 0 && v <= 2) {     // the site's question, answered there
         lock();
         s_help = (uint8_t)v;
@@ -1278,6 +1392,15 @@ static void on_line(const char *line)
         store_save_night((int)v);
     }
 #endif
+#if RADAR_BL_GPIO6
+    if (json_num(j, "bl_pwm", &v) && (v == 0 || v == 1)) {   // the Waveshare 7's backlight mod, on GPIO 6
+        lock();
+        s_bl_pwm = (uint8_t)v;
+        s_bl_pwm_new = 1;
+        unlock();
+        store_save_bl_pwm((int)v);
+    }
+#endif
     if (json_num(j, "alerts", &v) && v >= 0 && v <= WXA_ALL) {   // the weather's warnings shown, from the site
         lock();
         s_alerts = (uint8_t)v;
@@ -1295,6 +1418,34 @@ static void on_line(const char *line)
         unlock();
         if (changed) {
             store_save_names((int)v);
+        }
+    }
+    /* the weather's turns from the site, minutes: each only a step of its own, saved only when they change */
+    {
+        double w;
+        const int has_wx = json_num(j, "wx_for", &w) && w >= 0 && w <= 60 && w == (int)w && ui_turn_step((int)w, 0, 1) >= 0;
+        const int has_look = json_num(j, "look_for", &v) && v >= 0 && v <= 60 && v == (int)v && ui_turn_step((int)v, 0, 0) >= 0;
+        if (has_wx || has_look) {
+            lock();
+            const uint8_t wx = has_wx ? (uint8_t)w : s_turn_wx, lk = has_look ? (uint8_t)v : s_turn_look;
+            const int changed = wx != s_turn_wx || lk != s_turn_look;
+            s_turn_wx = wx;
+            s_turn_look = lk;
+            s_turns_new = 1;
+            unlock();
+            if (changed) {
+                store_save_turns(wx, lk);
+            }
+        }
+    }
+    if (!RADAR_EPAPER && json_num(j, "led_screen", &v) && (v == 0 || v == 1)) {   // ON SCREEN, saved only when it changes
+        lock();
+        const int changed = (uint8_t)v != s_screen_alarm;
+        s_screen_alarm = (uint8_t)v;
+        s_screen_alarm_new = 1;
+        unlock();
+        if (changed) {
+            store_save_screen_alarm((int)v);
         }
     }
     {                                                  // the weather's units from the site, 0 home's country's own
@@ -1321,17 +1472,7 @@ static void on_line(const char *line)
     lock();
     light = s_light_cfg;
     unlock();
-    int lit = 0;                                       // the LED: its events as bits (say_cfg), how bright, how long
-    if (json_num(j, "led", &v) && v >= 0 && v < (1 << LIGHT_EVENTS)) {
-        for (int ev = 0; ev < LIGHT_EVENTS; ev++) light.on[ev] = ((int)v >> ev) & 1;
-        lit = 1;
-    }
-    if (json_num(j, "led_level", &v) && v >= 0 && v < LIGHT_LEVELS) { light.level = (uint8_t)v; lit = 1; }
-    if (json_num(j, "led_hold", &v) && v >= 0 && v < LIGHT_HOLDS) { light.hold = (uint8_t)v; lit = 1; }
-    int near = -1;                                     // 1, 2, 5 or 10 of the distance unit
-    if (json_num(j, "led_near", &v) && (near = light_near_index((int)v)) >= 0) { light.near = (uint8_t)near; lit = 1; }
-    int red = -1;                                      // the red one's GPIO, 4 or 22
-    if (json_num(j, "led_red", &v) && (red = light_red_index((int)v)) >= 0) { light.red = (uint8_t)red; lit = 1; }
+    const int lit = set_light(j, &light);
     if (json_num(j, "led_test", &v) && v) s_light_test = 1;   // nothing kept: the screen task shows it
 #if LCD_PROFILES
     if (json_num(j, "screen", &v) && v >= 0 && v < LCD_PROFILES) s_screen_set = (int)v;   // the screen's start-up, board.h LCD_PROFILES: on the CYD 0 v1, 1 v2, 2 v3
@@ -1342,13 +1483,17 @@ static void on_line(const char *line)
     else if (wifi) nets_forget(&s_nets, s_sec.ssid);    // "ssid":"": the one in use goes, the next takes its place
     if (forget[0] && nets_forget(&s_nets, forget)) wifi = 1;
     if (wifi) nets_changed(&sec);
-    unlock();
-    store_save_secrets(&sec);
-    store_save_cfg(&c);
-    lock();
-    s_sec = sec;
-    if (s_cfg.lat != c.lat || s_cfg.lon != c.lon) s_home_cc[0] = 0;   // another home: its country, geocode() asks
-    s_cfg = c;
+    else if (keyed) {                                  // the key alone: the network stays as it is now
+        secrets_t now = s_sec;
+        memcpy(now.key, sec.key, sizeof now.key);
+        sec = now;
+    }
+    if (wifi || keyed) s_sec = sec;                    // the secrets only when the SET named them
+    fr_cfg_t live = s_cfg;                             // the settings as they are now, the SET's fields on them
+    set_cfg(j, &live, s_sec.key[0] != 0);
+    if (s_cfg.lat != live.lat || s_cfg.lon != live.lon) s_home_cc[0] = 0;   // another home: its country, geocode() asks
+    s_cfg = live;
+    c = live;                                          // for the log below
     s_cfg_new = 1;
     if (home) sky_home(&s_sky, c.lat, c.lon);
     if (wifi) { s_sky.n = 0; s_sky.status = SKY_CONNECTING; s_wifi_try = now_ms(); }   // the demo planes go
@@ -1358,16 +1503,23 @@ static void on_line(const char *line)
         s_watch_asked = 0;
     }
     if (lit) {
+        light = s_light_cfg;                           // as they are now, the SET's on them
+        set_light(j, &light);
         s_light_cfg = light;
         s_light_new = 1;
     }
     if (opted) {
+        opt = s_opt;
+        set_opt(j, &opt);
         s_opt = opt;
         s_opt_new = 1;
     }
-    nets_t nets = { 0 };                               // the list as it is now, taken under the lock: the screen's
-    if (wifi) nets = s_nets;                           // WiFi page may change it meanwhile on the other task
+    static nets_t nets;                                // the list as it is now, taken under the lock: the screen's
+    memset(&nets, 0, sizeof nets);                     // WiFi page may change it meanwhile on the other task
+    if (wifi) nets = s_nets;
     unlock();
+    if (wifi || keyed) store_save_secrets(&sec);      // saved after the lock: the flash writes are slow
+    store_save_cfg(&c);
     if (lit) store_save_light(&light);
     if (opted) store_save_opt(&opt);
     if (watched) {
@@ -1380,6 +1532,7 @@ static void on_line(const char *line)
     }
     ESP_LOGI(TAG, "settings from the site: network \"%s\", home %.4f %.4f, %s%s", sec.ssid, (double)c.lat, (double)c.lon,
              c.source == SRC_FR24 ? "FR24" : "free networks", sec.key[0] ? ", FR24 key stored" : "");
+    memset(&sec, 0, sizeof sec);                       // the password and the key not kept in a second place
     printf("OWLOS OK\n");
     xTaskNotifyGive(s_fetch);
 }
@@ -1470,7 +1623,7 @@ static int s_touch_lifted;                             // the glass read lifted 
 static void touch_sample(int force)
 {
     uint32_t now = now_ms();
-    if (now < TOUCH_DEAF_MS) return;
+    if (esp_timer_get_time() < (int64_t)TOUCH_DEAF_MS * 1000) return;   // since power on: now_ms() wraps every 49.7 days
     if (s_nts >= (int)(sizeof s_ts / sizeof s_ts[0]) || (!force && now - s_ts_last < 15u)) return;
     int rx = 0, ry = 0, x = 0, y = 0;
     uint32_t t0 = now_us();
@@ -1541,13 +1694,26 @@ static void helper_set(int on)
         return;
     }
     if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < px + dma + HELPER_STACK + 48 * 1024) return;
+    /* the memory there in all, but not in pieces this big: not tried. it was tried every frame, its strip taken and
+     * given back and the screen's own strips let go for the doubled ones, and meanwhile TLS took the room and even
+     * single strips failed (the 2026-11-27 review). and after a try that failed, 10 s before the next */
+    static uint32_t failed;
+    if (failed && now_ms() - failed < 10000u) return;
+    if (!DISP_HELPER_HALF && (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < px ||
+                              heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) < dma / 2)) {
+        failed = now_ms() | 1u;
+        return;
+    }
     if (!s_help_go) {
         s_help_go = xSemaphoreCreateBinary();
         s_help_done = xSemaphoreCreateBinary();
     }
     if (!DISP_HELPER_HALF) {
-        s_help_cv = (canvas_t){ heap_caps_malloc(px, MALLOC_CAP_INTERNAL), 0, DISP_STRIP, 1, 0 };
-        if (!s_help_cv.px) return;
+        s_help_cv = (canvas_t){ heap_caps_malloc(px, MALLOC_CAP_INTERNAL), 0, DISP_STRIP, 1, 0, 0 };
+        if (!s_help_cv.px) {
+            failed = now_ms() | 1u;
+            return;
+        }
     }
     s_help_stop = 0;
     if ((!DISP_HELPER_HALF && !disp_rows(2 * DISP_STRIP)) ||
@@ -1558,19 +1724,22 @@ static void helper_set(int on)
             heap_caps_free(s_help_cv.px);
             s_help_cv.px = NULL;
         }
+        failed = now_ms() | 1u;
         return;
     }
+    failed = 0;
     ESP_LOGI(TAG, "the second core draws %s, heap %u", DISP_HELPER_HALF ? "the lower half of every strip" : "every other strip",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 }
 #endif
 
 #if LCD_PROFILES
-/* the 2.8" CYD's screen revision (board.h): BOOT in the first seconds, or the site. saved */
+/* the 2.8" CYD's screen revision (board.h): BOOT in the first seconds, or the site. saved first: on the boards
+ * with the moving layer on the RGB bus a new colour order is a restart (lcd_wave7.c disp_profile) */
 static void pick_screen(int screen, uint32_t now, const char *by)
 {
-    disp_profile(screen);
     store_save_screen(screen);
+    disp_profile(screen);
     s_screen = screen;
 #if RADAR_HAS_BUTTON
     ui_screen_name = disp_profile_name();
@@ -1585,7 +1754,7 @@ static void pick_screen(int screen, uint32_t now, const char *by)
  * turns with it, so it needs no new crosses */
 static void screen_flip(int on)
 {
-#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486 || DISP_WAVE7 || DISP_JC8012
+#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486 || DISP_ST77922 || DISP_S3_LAYER || DISP_JC8012
     disp_flip(on);
 #endif
 #if RADAR_TOUCH_CAL
@@ -1633,7 +1802,7 @@ void disp_bg_stop_fn(int (*fn)(void));                 // lcd_jc8012.c
 static void bg_task(void *arg)
 {
     (void)arg;
-    canvas_t cv = { s_bg_px, 0, DISP_STRIP, 0, UI_LAYER_BG };
+    canvas_t cv = { s_bg_px, 0, DISP_STRIP, 0, UI_LAYER_BG, 0 };
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const int64_t t0 = esp_timer_get_time();
@@ -1675,9 +1844,17 @@ static SemaphoreHandle_t s_early_done;
 static void early_task(void *arg)
 {
     (void)arg;
+#if LCD_PROFILES
+    {   // the colour order the panel starts in, as the ui task picks it later: the 5" CrowPanels' panel starts once
+        static const int ORDER[LCD_PROFILES] = LCD_ORDER;
+        int screen = store_load_screen();
+        if (screen < 0 || screen >= LCD_PROFILES) screen = ORDER[0];
+        disp_profile(screen);
+    }
+#endif
     disp_flip(s_cfg.flip);
     disp_init();
-    s_top = (canvas_t){ heap_caps_calloc(GFX_PW * TOP_ROWS, sizeof(uint32_t), MALLOC_CAP_INTERNAL), 0, TOP_ROWS, 0, UI_LAYER_TOP };
+    s_top = (canvas_t){ heap_caps_calloc(GFX_PW * TOP_ROWS, sizeof(uint32_t), MALLOC_CAP_INTERNAL), 0, TOP_ROWS, 0, UI_LAYER_TOP, 0 };
     if (!s_top.px)                                     // (chipguyhere) the JC8012: its RAM may have no 80 KB in one piece; slower, but there
         s_top.px = heap_caps_calloc(GFX_PW * TOP_ROWS, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     s_bg_px = heap_caps_malloc(GFX_PW * DISP_STRIP * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
@@ -1853,7 +2030,7 @@ static void sc_render_step(void)
     sc_strip(s_sc_work);
     s_sc_work->now = now;
     ui_scrolled(s_sc_work, s_sc_step);
-    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG };
+    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG, 0 };
     for (int y = gy0 / TOP_ROWS * TOP_ROWS; y < gy1; y += TOP_ROWS) {
         sub.y0 = y;
         sub.h = y + TOP_ROWS <= GFX_PH ? TOP_ROWS : GFX_PH - y;
@@ -1981,13 +2158,13 @@ static void sc_ring(int on)
     s_sc_work->now = now;
     if (on) { s_sc_work->t_down = s_sc_work->t_moved = 1; s_sc_work->t_x = s_ring_x; s_sc_work->t_y = s_ring_y; }
     ui_scrolled(s_sc_work, s_ring_s);
-    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG };
+    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG, 0 };
     for (int y = a / TOP_ROWS * TOP_ROWS; y < b; y += TOP_ROWS) {
         sub.y0 = y;
         sub.h = y + TOP_ROWS <= GFX_PH ? TOP_ROWS : GFX_PH - y;
         ui_strip(s_sc_work, &sub);
         const int r0 = y > a ? y : a, r1 = y + sub.h < b ? y + sub.h : b;
-        const canvas_t part = { sub.px + (size_t)(r0 - y) * GFX_PW, r0, r1 - r0, 0, UI_LAYER_BG };
+        const canvas_t part = { sub.px + (size_t)(r0 - y) * GFX_PW, r0, r1 - r0, 0, UI_LAYER_BG, 0 };
         disp_scroll_put(&part, GFX_Z(s_ring_s));
     }
     memset(s_top.px, 0, GFX_PW * TOP_ROWS * sizeof(uint32_t));
@@ -1998,7 +2175,7 @@ static int s_replay, s_replay_view;                    // (chipguyhere) staged b
 static void stage_turn(int nst)
 {
     for (int i = 0; i < nst; i++) {
-        const canvas_t st = { s_stage + (size_t)i * GFX_PW * TOP_ROWS, s_stage_y[i], s_stage_h[i], 0, UI_LAYER_BG };
+        const canvas_t st = { s_stage + (size_t)i * GFX_PW * TOP_ROWS, s_stage_y[i], s_stage_h[i], 0, UI_LAYER_BG, 0 };
         disp_page_rect(&st, s_stage_x0[i], s_stage_x1[i], 0);
     }
     if (nst) disp_page_flush();
@@ -2027,7 +2204,7 @@ static int rects_to_glass(const ui_rect_t *rc, int nrc)
     if (!s_stage) s_stage = heap_caps_malloc((size_t)STAGE_BANDS * GFX_PW * TOP_ROWS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     if (!s_stage) return 0;
     int nst = 0;
-    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG };
+    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG, 0 };
     for (int i = 0; i < nrc && nst >= 0; i++) {
         int gx0 = GFX_Z(rc[i].x0) - 2, gx1 = GFX_Z(rc[i].x1) + 3, gy0 = GFX_Z(rc[i].y0) - 2, gy1 = GFX_Z(rc[i].y1) + 3;
         if (gx0 < 0) gx0 = 0;
@@ -2101,7 +2278,7 @@ static void page_draw(uint32_t now, int poked)
     s_replay = 0;                                      // (chipguyhere) drawn whole: no change to replay
     if (fresh) disp_bg_begin();
     else disp_page_begin();
-    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG };   // the moving layer's band: internal RAM, idle on a page
+    canvas_t sub = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG, 0 };   // the moving layer's band: internal RAM, idle on a page
     /* the changed bands are kept in the PSRAM till all are drawn, then turned one after another: turned as
      * each was drawn, a key reached the glass in pieces over the ~100 ms of drawing */
     if (!s_stage) s_stage = heap_caps_malloc((size_t)STAGE_BANDS * GFX_PW * TOP_ROWS * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
@@ -2130,7 +2307,7 @@ static void page_draw(uint32_t now, int poked)
     {
         const int64_t ts = esp_timer_get_time();
         for (int i = 0; i < staged; i++) {
-            const canvas_t st = { s_stage + (size_t)i * GFX_PW * TOP_ROWS, s_stage_y[i], s_stage_h[i], 0, UI_LAYER_BG };
+            const canvas_t st = { s_stage + (size_t)i * GFX_PW * TOP_ROWS, s_stage_y[i], s_stage_h[i], 0, UI_LAYER_BG, 0 };
             disp_page_turn(&st);
         }
         s_send_us += (uint32_t)(esp_timer_get_time() - ts);
@@ -2330,7 +2507,7 @@ static void builder_start(void)
     if (tried) return;
     tried = 1;
     s_ui_top = heap_caps_malloc(sizeof(ui_t), MALLOC_CAP_SPIRAM);
-    s_top_b = (canvas_t){ heap_caps_calloc(GFX_PW * TOP_ROWS, sizeof(uint32_t), MALLOC_CAP_SPIRAM), 0, TOP_ROWS, 0, UI_LAYER_TOP };
+    s_top_b = (canvas_t){ heap_caps_calloc(GFX_PW * TOP_ROWS, sizeof(uint32_t), MALLOC_CAP_SPIRAM), 0, TOP_ROWS, 0, UI_LAYER_TOP, 0 };
     if (!s_ui_top || !s_top_b.px ||
         xTaskCreatePinnedToCoreWithCaps(builder_task, "layer", 8192, NULL, 3, &s_builder, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
         s_builder = NULL;
@@ -2492,7 +2669,7 @@ drawn:
         s_bg_busy = 1;                                 // the background task keeps off meanwhile
         s_page_down = s_ui.t_down;
         const int64_t t0 = esp_timer_get_time();
-        canvas_t cv = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG };
+        canvas_t cv = { s_top.px, 0, TOP_ROWS, 0, UI_LAYER_BG, 0 };
         const int rows = TOP_ROWS;
         disp_bg_begin();
         for (int y = 0; y < GFX_PH; y += rows) {
@@ -2517,7 +2694,7 @@ drawn:
 }
 #endif
 
-#if (DISP_JC8012 || DISP_WAVE7) && CONFIG_FREERTOS_USE_TRACE_FACILITY
+#if (DISP_JC8012 || DISP_S3_LAYER) && CONFIG_FREERTOS_USE_TRACE_FACILITY
 /* (chipguyhere) where the internal RAM is, once a minute: each region of it (free, in one piece,
  * at the least) and each task's stack (bytes never used, and whether it is in the PSRAM) */
 static void mem_report(void)
@@ -2531,6 +2708,27 @@ static void mem_report(void)
         at += snprintf(line + at, sizeof line - at, "%s %u%s, ", st[i].pcTaskName, (unsigned)st[i].usStackHighWaterMark,
                        esp_ptr_external_ram(st[i].pxStackBase) ? "P" : "");
     ESP_LOGI(TAG, "stacks, bytes never used (P: in the PSRAM): %s", line);
+}
+#endif
+
+#if DISP_EPD
+/* paper: a picture takes a second or more, and each one flashes the glass. one when a key or BOOT was
+ * pressed, a quarter of a second after it so a few presses go in one, and else one every disp_frame_ms():
+ * the planes' positions come every 5 s anyway. a picture with no pixel changed costs nothing (epd.c) */
+static int paper_due(uint32_t now, int pressed)
+{
+    static uint32_t s_at, s_pressed_at;
+    if (pressed) s_pressed_at = now ? now : 1;
+    if (s_pressed_at && now - s_pressed_at >= 250u) {
+        s_pressed_at = 0;
+        s_at = now;
+        return 1;
+    }
+    if (!s_at || now - s_at >= disp_frame_ms()) {
+        s_at = now ? now : 1;
+        return 1;
+    }
+    return 0;
 }
 #endif
 
@@ -2554,7 +2752,7 @@ static void ui_task(void *arg)
     ovl_waiter(xTaskGetCurrentTaskHandle());
     ovl_planner_start(disp_frame_us, 0, 6);            // the next frame's busiest chunks, beside and above this task
 #else
-#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486
+#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486 || DISP_ST77922
     disp_flip(c.flip);
 #endif
     disp_init();
@@ -2576,7 +2774,16 @@ static void ui_task(void *arg)
     s_ui.alerts = s_alerts;                            // the weather's warnings shown
     s_ui.units = s_units;                              // and its units
     s_ui.names = s_names;                              // the map's names on the dark looks
+    s_ui.turn_wx = s_turn_wx;                          // the weather and the look taking turns
+    s_ui.turn_look = s_turn_look;
+    s_ui.screen_alarm = s_screen_alarm;                // the LED's events on the screen too
+#if RADAR_BL_GPIO6
+    s_ui.bl_pwm = s_bl_pwm;                            // the Waveshare 7's backlight mod
+#endif
     unlock();
+#if RADAR_BL_GPIO6
+    disp_bl_pwm(s_ui.bl_pwm);                          // before the light comes up: it dims on GPIO 6 from the first frame
+#endif
     led_init(light_red_gpio(&s_ui.light));
     s_ui.map = &s_map;                                 // the fetch task makes it, the scope draws it
     ui_clock_us = now_us;                              // the layers get timed, the 10 s log says where it goes
@@ -2586,9 +2793,10 @@ static void ui_task(void *arg)
     ui_screen_name = disp_profile_name();              // the screen offers the other ones, by BOOT. none: the site does
 #endif
     button_init();
+    keys_init();
     esp_task_wdt_add(NULL);
     tp_init();
-#if RADAR_OVERLAY
+#if RADAR_OVERLAY && !DISP_RGB_LAYER                   // the 5" CrowPanels keep the alignment they had up to 0.16
     /* the Waveshare 7/7B (chipguyhere): a capacitive GT911 that counts the glass's own pixels, so how
      * its numbers fall on the screen is known: the layout is the glass scaled down (config.h GFX_SCALE),
      * turned with the picture when it is turned. the five-cross alignment is never started. a port of
@@ -2642,7 +2850,7 @@ static void ui_task(void *arg)
         /* a short BOOT press starts the screen as the next CYD revision: on the touch alignment
          * page (the first thing after flashing) or in the first seconds after power on, both say
          * so on the screen. held on the alignment page it still skips the alignment */
-        if (ev == BTN_SHORT && (s_ui.view == VIEW_CAL || now < UI_SCREEN_PICK_MS)) {
+        if (ev == BTN_SHORT && (s_ui.view == VIEW_CAL || !s_ui.started)) {   // started: latched, the clock's wrap can't reopen it
             int at = 0;
             while (at < LCD_PROFILES - 1 && ORDER[at] != screen) at++;
             screen = ORDER[(at + 1) % LCD_PROFILES];
@@ -2656,6 +2864,50 @@ static void ui_task(void *arg)
         }
 #endif
         if (ev) ui_button(&s_ui, ev == BTN_LONG ? 2 : 1, &cmd);
+        int key = keys_poll();                         // the e-paper boards' dial and keys, 0 elsewhere
+#if DISP_EPD
+        if (!key && s_key_said) {                      // or one said on the console
+            key = s_key_said;
+            s_key_said = 0;
+        }
+#endif
+#if DISP_EPD
+        /* paper: a key pressed prints its third of the keys' strip black first, drawn on top in a second; the pass
+         * after that picture takes it and the screen is printed whole ("на секунду поменять цвет... потом
+         * рефрешить экран"). keys pressed meanwhile go in with it, one print for them all */
+        if (s_key_n && s_key_shown) {
+            for (int i = 0; i < s_key_n; i++) {
+                ui_key(&s_ui, s_key_wait[i], &cmd);
+                ESP_LOGI(TAG, "key %d: look %d, view %d, range %g", s_key_wait[i], s_ui.cfg.look, s_ui.view, (double)s_ui.cfg.range);
+            }
+            s_key_n = 0;
+            s_key_shown = 0;
+            disp_full_next();
+            paper_due(now, 1);
+        }
+        /* the dial and MENU are gathered: each press says what it asks for in its third at once (drawn on top), and
+         * after PEND_MS with none it is taken, one print for them all; asked back to where it was, nothing
+         * ("200-150-100... на две секунды остановился, применяют") */
+        if (ui_pend_due(&s_ui, now)) {
+            const int changed = ui_pend_take(&s_ui, &cmd);
+            ESP_LOGI(TAG, "keys taken after the quiet: %s; look %d, range %g, page %d", changed ? "changed" : "as it was",
+                     s_ui.cfg.look, (double)s_ui.cfg.range, s_ui.wx_page);
+            paper_due(now, 1);
+        }
+        if (key && ui_key_pend(&s_ui, key, now, &cmd)) {
+            ESP_LOGI(TAG, "key %d gathered", key);
+            paper_due(now, 1);
+        } else if (key) {
+            if (s_key_n < (int)sizeof s_key_wait) s_key_wait[s_key_n++] = (uint8_t)key;
+            s_key_shown = 0;
+            ui_key_wait(&s_ui, key);
+        }
+#elif defined(PIN_KEY_OK)                              // keys, not paper: none yet. without keys ui_key is not linked (1.4 KB)
+        if (key) {
+            ui_key(&s_ui, key, &cmd);
+            ESP_LOGI(TAG, "key %d: look %d, view %d, range %g", key, s_ui.cfg.look, s_ui.view, (double)s_ui.cfg.range);
+        }
+#endif
         if (s_skip_align) {
             s_skip_align = 0;
             if (s_ui.view == VIEW_CAL) ui_button(&s_ui, 1, &cmd);
@@ -2666,7 +2918,7 @@ static void ui_task(void *arg)
 #endif
         int finger = 0;                                // a sample comes every frame, with a finger or without
         for (int i = 0; i < s_nts; i++) finger |= s_ts[i].down;
-        if (finger || ev) {                            // a finger or BOOT: what the LED shows is seen, it goes out
+        if (finger || ev || key) {                     // a finger, BOOT or a key: what the LED shows is seen, it goes out
             lock();
             light_touch(&s_light);
             unlock();
@@ -2689,6 +2941,26 @@ static void ui_task(void *arg)
             unlock();
             ui_set_cfg(&s_ui, &c);
             if (c.flip != was) screen_flip(c.flip);
+        }
+        if (s_turns_new) {                             // the site's: the weather's turns
+            lock();
+            s_ui.turn_wx = s_turn_wx;
+            s_ui.turn_look = s_turn_look;
+            s_turns_new = 0;
+            unlock();
+        }
+        if (s_screen_alarm_new) {                      // the site's: ON SCREEN
+            lock();
+            s_ui.screen_alarm = s_screen_alarm;
+            s_screen_alarm_new = 0;
+            unlock();
+        }
+        if (ui_turn(&s_ui, now, finger || ev || key, &cmd)) {   // the weather came by itself, or the look again
+            ESP_LOGI(TAG, "the look turned by itself: %d", s_ui.cfg.look);
+#if DISP_EPD
+            disp_full_next();                          // a whole new sheet, as a key's look
+            paper_due(now, 1);
+#endif
         }
         if (cmd.cfg) {
             int flipped = s_ui.cfg.flip != c.flip;
@@ -2820,6 +3092,18 @@ static void ui_task(void *arg)
             store_save_night(s_ui.night);
             sun_at = 0;
         }
+#if RADAR_BL_GPIO6
+        if (s_bl_pwm_new || cmd.bl_pwm) {              // the Waveshare 7's backlight mod: the console's, or SET's DIMMING
+            lock();
+            if (s_bl_pwm_new) s_ui.bl_pwm = s_bl_pwm;
+            else s_bl_pwm = s_ui.bl_pwm;
+            s_bl_pwm_new = 0;
+            unlock();
+            if (cmd.bl_pwm) store_save_bl_pwm(s_ui.bl_pwm);
+            disp_bl_pwm(s_ui.bl_pwm);
+            disp_backlight(light);                     // the light as it is, on the pin it is on now
+        }
+#endif
         if (s_alerts_new) {                            // the site's: the weather's warnings shown
             lock();
             s_ui.alerts = s_alerts;
@@ -2856,12 +3140,26 @@ static void ui_task(void *arg)
             unlock();
             store_save_names(s_ui.names);
         }
+        if (cmd.turns) {                               // SET's WEATHER FOR and LOOK FOR
+            lock();
+            s_turn_wx = s_ui.turn_wx;
+            s_turn_look = s_ui.turn_look;
+            unlock();
+            store_save_turns(s_ui.turn_wx, s_ui.turn_look);
+        }
+        if (cmd.screen_alarm) {                        // SET's ON SCREEN
+            lock();
+            s_screen_alarm = s_ui.screen_alarm;
+            unlock();
+            store_save_screen_alarm(s_ui.screen_alarm);
+        }
         if (s_pick_new) {                              // tapped on the page: picked here too
             s_pick_new = 0;
             s_ui.sel = s_sel_told = s_pick;
         }
         if (page_there()) {                            // and what a finger did here goes there
-            if (cmd.cfg || cmd.opt || cmd.help || cmd.bare || cmd.backlight || cmd.night || cmd.alerts || cmd.units || cmd.names)
+            if (cmd.cfg || cmd.opt || cmd.help || cmd.bare || cmd.backlight || cmd.night || cmd.alerts || cmd.units || cmd.names ||
+                cmd.turns || cmd.screen_alarm || cmd.bl_pwm)
                 say_cfg();
             if (s_ui.sel != s_sel_told) {
                 s_sel_told = s_ui.sel;
@@ -2883,7 +3181,9 @@ static void ui_task(void *arg)
             ESP_LOGI(TAG, "LED test from %s: red, green, blue", s_light_test ? "the site" : "the screen");
             s_light_test = 0;
         }
+        light_expire(&s_light, now);                   // what is over is forgotten: the clock's wrap can't relight it
         light_colour(&s_light, &s_ui.light, now, rgb);
+        ui_alarm(&s_ui, light_shown(&s_light, &s_ui.light, now));   // and on the screen: the look's button, the round's rim
         int red = light_red_gpio(&s_ui.light);
         unlock();
         led_red(red);                                  // SET's RED ON row or the site moved it
@@ -2930,16 +3230,32 @@ static void ui_task(void *arg)
 #elif !RADAR_OVERLAY
         const int step = DISP_STRIP;
 #endif
+#if DISP_EPD
+        if (!paper_due(now, ev || key)) {              // the rest of the pass is the frame's: the log, the stats
+            esp_task_wdt_reset();
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+#endif
         int64_t t0 = esp_timer_get_time();
 #if RADAR_OVERLAY
         frame_layered(now);
 #else
         ui_frame(&s_ui, now);
+        int hold = 0;                                  // paper: a new screen waits for its map, the old one stays
+#if DISP_EPD
+        if (paper_new_sheet) {                         // a new map on the paper's sheet: printed whole, its greys too
+            paper_new_sheet = 0;
+            disp_full_next();
+        }
+        hold = paper_hold;
+        if (hold) paper_due(now, 1);                   // looked at again in a quarter of a second
+#endif
 #if DISP_HELPER
         uint32_t waited = 0;                           // this frame's, for where the halves' strips are cut
 #endif
-        for (int sy0 = 0; sy0 < GFX_PH; sy0 += step) {
-            canvas_t cv = { work, sy0, sy0 + DISP_STRIP <= GFX_PH ? DISP_STRIP : GFX_PH - sy0, 0, 0 };
+        for (int sy0 = 0; !hold && sy0 < GFX_PH; sy0 += step) {
+            canvas_t cv = { work, sy0, sy0 + DISP_STRIP <= GFX_PH ? DISP_STRIP : GFX_PH - sy0, 0, 0, 0 };
 #if DISP_HELPER
             const int y1 = sy0 + DISP_STRIP, under = pair && y1 < GFX_PH;
             const int half = DISP_HELPER_HALF && s_helper && cv.h > 1;
@@ -2949,10 +3265,10 @@ static void ui_task(void *arg)
                 s_help_cv.h = y1 + DISP_STRIP <= GFX_PH ? DISP_STRIP : GFX_PH - y1;
                 xSemaphoreGive(s_help_go);
             } else if (half) {                         // the lower half of this one, into this canvas
-                s_help_cv = (canvas_t){ work + top * GFX_PW, sy0 + top, cv.h - top, 1, 0 };
+                s_help_cv = (canvas_t){ work + top * GFX_PW, sy0 + top, cv.h - top, 1, 0, 0 };
                 xSemaphoreGive(s_help_go);
             }
-            canvas_t mine = { work, sy0, top, 0, 0 };  // this core's: the strip, or its upper half
+            canvas_t mine = { work, sy0, top, 0, 0, 0 };  // this core's: the strip, or its upper half
             ui_strip(&s_ui, &mine);
             if (under || half) {
                 uint32_t tw = now_us();
@@ -2972,7 +3288,7 @@ static void ui_task(void *arg)
             s_send_us += now_us() - ts;
             touch_sample(0);
         }
-        disp_frame_end();
+        if (!hold) disp_frame_end();
 #if DISP_HELPER
         /* halves: the cut a row lower when this core waited for the second over 1.5 ms of the frame, a row
          * higher when it hardly waited at all, the second core may have then. a quarter of a strip at least */
@@ -2984,6 +3300,9 @@ static void ui_task(void *arg)
 #endif
         busy_us += (uint32_t)(esp_timer_get_time() - t0);
         frames++;
+#if DISP_EPD
+        if (s_key_n && !hold) s_key_shown = 1;       // the keys' thirds went out black: the next pass takes them
+#endif
         /* the weather's warnings: one that came or got worse this frame (ui_frame worked them out) lights the
          * LED, which stays lit as SET's HOW LONG says; "while it lasts" is while any is up */
         if (s_ui.alert_new) {                          // what, how much and in how many hours: nothing of where
@@ -3061,7 +3380,7 @@ static void ui_task(void *arg)
             ESP_LOGI(TAG, "RAM %u free, %u in one piece, %u at the least", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 #endif
-#if (DISP_JC8012 || DISP_WAVE7) && CONFIG_FREERTOS_USE_TRACE_FACILITY
+#if (DISP_JC8012 || DISP_S3_LAYER) && CONFIG_FREERTOS_USE_TRACE_FACILITY
             static uint8_t s_mem_n;
             if (s_mem_n++ % 6 == 0) mem_report();
 #endif
@@ -3135,8 +3454,11 @@ static void ui_task(void *arg)
             // the 7B's backlight is said again in disp_log, with what the board reports round it
 #endif
             memset(s_ui.prof, 0, sizeof s_ui.prof);
-            if (now / 1000u - s_ran_kept >= 60u) {     // a reset from here on knows how long this run was
-                s_ran_kept = now / 1000u;
+            /* a reset from here on knows how long this run was. seconds from the 64-bit clock: now / 1000 came round
+             * after 49.7 days, and from then on was saved at every pass of this, every 10 s (the 2026-11-27 review) */
+            const uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000);
+            if (up_s - s_ran_kept >= 60u) {
+                s_ran_kept = up_s;
                 store_save_ran(s_ran_kept);
             }
             s_send_us = s_touch_us = 0;
@@ -3191,6 +3513,7 @@ void app_main(void)
              s_ran_s ? "" : " (under a minute, or not known)");
 
     s_lock = xSemaphoreCreateMutex();
+    s_say = xSemaphoreCreateMutex();
     if (!store_load_cfg(&s_cfg)) fr_cfg_defaults(&s_cfg);
     store_load_secrets(&s_sec);
     store_load_nets(&s_sec, &s_nets);
@@ -3203,9 +3526,14 @@ void app_main(void)
     s_bare = (uint8_t)store_load_bare();
     s_backlight = (uint8_t)store_load_backlight();
     s_night = (uint8_t)store_load_night();
+#if RADAR_BL_GPIO6
+    s_bl_pwm = (uint8_t)store_load_bl_pwm();
+#endif
     s_alerts = (uint8_t)store_load_alerts();
     store_load_units(&s_units);
     s_names = (uint8_t)store_load_names();
+    store_load_turns(&s_turn_wx, &s_turn_look);
+    s_screen_alarm = (uint8_t)store_load_screen_alarm();
     s_demo_on = !s_sec.ssid[0];                         // no WiFi set: the demo from the first frame
     sky_init(&s_sky, s_cfg.lat, s_cfg.lon);
     demo_init(&s_demo, range_km(&s_cfg), esp_random());
@@ -3222,7 +3550,7 @@ void app_main(void)
     /* the TLS handshake runs on the fetch task, and the map is made there. one core (the C3): it
      * gets the screen's priority, the two take turns a tick each. under the screen it had less
      * than a millisecond a frame, a map took it over ten seconds and IDLE starved into the watchdog */
-#if DISP_JC8012 || DISP_WAVE7
+#if DISP_JC8012 || DISP_S3_LAYER
     /* (chipguyhere) its stack in the PSRAM: 12 KB the internal RAM has not got to spare. with XIP
      * from PSRAM a flash write leaves the cache on, so a stack there is safe (spi_flash_os_func_app.c) */
     if (xTaskCreatePinnedToCoreWithCaps(fetch_task, "fetch", 12288, NULL, 4, &s_fetch, 0, MALLOC_CAP_SPIRAM) != pdPASS)

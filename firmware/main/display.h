@@ -16,6 +16,12 @@ void     disp_frame_end(void);
 uint32_t disp_frame_ms(void);
 // e-paper: make the next refresh a full one (new screen). LCDs ignore it
 void     disp_full_next(void);
+#if DISP_EPD
+/* e-paper, finding its greys (OWLOS EPDTEST, OWLOS EPDLUT on the console): the four greys and two dot
+ * screens in bands, held 10 minutes; a byte of the grey waveform changed till the next start, v < 0 all back */
+void     disp_grey_test(void);
+void     disp_lut_poke(int i, int v);
+#endif
 // strips that never got the done callback (LCD), refreshes that timed out (e-paper)
 uint32_t disp_lost(void);
 /* SPI LCDs only (lcd_spi.c): screen start-up profiles. one on most boards, the 2.8" CYD has
@@ -38,8 +44,19 @@ void        disp_wait_idle(void);
  * the radio's among them. before anything asks for the WiFi, from app_main */
 void        disp_board_up(void);
 #endif
-#if DISP_WAVE7 || DISP_JC8012
-/* the Waveshare 7/7B (lcd_wave7.c) and the JC8012P4A1C (lcd_jc8012.c): the background goes into the frame that does not show. a new one
+#if RADAR_BL_GPIO6
+/* the Waveshare 7's backlight mod (config.h, lcd_wave7.c): 1 the light dims by PWM on GPIO 6 from now on, 0 GPIO 6
+ * let go and the light only on and off, through the expander. disp_backlight puts the light on it */
+void        disp_bl_pwm(int on);
+#endif
+#if DISP_LCD_RGB || DISP_RGB_LAYER
+/* the board's own part of the S3 RGB boards (lcd_rgb.c), whoever feeds the panel: the backlight and the
+ * touch's waking up, before the panel; the light, 0..100 (the CrowPanel Advance's chip: on, once, at the first) */
+void        rgb_board_start(void);
+void        rgb_board_light(int percent);
+#endif
+#if DISP_S3_LAYER || DISP_JC8012
+/* the Waveshare 7/7B and the 5" CrowPanels (lcd_wave7.c), and the JC8012P4A1C (lcd_jc8012.c): the background goes into the frame that does not show. a new one
  * may start when disp_bg_ready says the last one is up; disp_bg_begin picks the frame, the strips
  * follow, disp_frame_end shows it from the next panel frame on. the moving layer is ovl.h's */
 int         disp_bg_ready(void);

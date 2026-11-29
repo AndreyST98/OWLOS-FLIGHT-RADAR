@@ -5,10 +5,13 @@
  * (esp_lcd's bounce buffers, what Elecrow's IDF examples do), which ride out what else the PSRAM is
  * busy with. with the code in the PSRAM too (sdkconfig.defaults.s3rgb) a write to the flash does not
  * stop it.
- * written without a board with this bus at hand; a viewer's CrowPanel runs it (board.h)
+ * written without a board with this bus at hand; a viewer's CrowPanel runs it (board.h).
+ * the boards with the moving layer on this bus (board.h DISP_RGB_LAYER, the 5" CrowPanels since the 0.17
+ * beta) take only the board's own part from here, its backlight and the touch's waking (rgb_board_*):
+ * their panel is chipguyhere's library's (lcd_wave7.c)
  */
 #include "display.h"
-#if DISP_LCD_RGB
+#if DISP_LCD_RGB || DISP_RGB_LAYER
 
 #include <string.h>
 #include "driver/gpio.h"
@@ -21,8 +24,11 @@
 #include "freertos/task.h"
 #include "i2c_bus.h"
 
+#if DISP_LCD_RGB || LCD_BOARD_CHIP
 static const char *TAG = "lcd";
+#endif
 
+#if DISP_LCD_RGB
 static esp_lcd_panel_handle_t s_panel;
 static uint16_t *s_fb;                          // the frame, row by row. NULL: no panel, the rest goes on
 static int s_profile, s_ready, s_flip;
@@ -35,25 +41,7 @@ static int s_profile, s_ready, s_flip;
 #endif
 _Static_assert(GFX_PH % BOUNCE_ROWS == 0, "the frame's rows must divide by the bounce buffer's");
 
-/* the clocks round a row and a frame: the 5" panels' unless board.h names its own */
-#ifndef LCD_RGB_H_PULSE
-#define LCD_RGB_H_PULSE 4
-#endif
-#ifndef LCD_RGB_H_BACK
-#define LCD_RGB_H_BACK 8
-#endif
-#ifndef LCD_RGB_H_FRONT
-#define LCD_RGB_H_FRONT 8
-#endif
-#ifndef LCD_RGB_V_PULSE
-#define LCD_RGB_V_PULSE 4
-#endif
-#ifndef LCD_RGB_V_BACK
-#define LCD_RGB_V_BACK 8
-#endif
-#ifndef LCD_RGB_V_FRONT
-#define LCD_RGB_V_FRONT 8
-#endif
+/* the clocks round a row and a frame: board.h, the 5" panels' unless the board names its own */
 
 /* the two colour orders, BOOT in the first seconds or the site: the sources name the pins of red
  * and blue differently, and a bus has nothing to ask. the second one trades the two groups of
@@ -126,8 +114,9 @@ static void panel_up(void)
     memset(fb, 0, GFX_PW * GFX_PH * sizeof(uint16_t));
     s_fb = fb;
 }
+#endif
 
-/* --- the backlight and the touch's reset --- */
+/* --- the backlight and the touch's reset: the board's own, whoever feeds the panel --- */
 
 #if LCD_BOARD_CHIP
 /* the CrowPanel Advance 5.0 keeps them off the S3's pins, each version of it its own way (printed
@@ -205,7 +194,7 @@ static void board_light(void)
 }
 #endif
 
-void disp_backlight(int percent)
+void rgb_board_light(int percent)
 {
 #if LCD_BOARD_CHIP
     static int lit;
@@ -221,7 +210,7 @@ void disp_backlight(int percent)
 #endif
 }
 
-void disp_init(void)
+void rgb_board_start(void)
 {
 #if LCD_BOARD_CHIP
     board_start();
@@ -244,6 +233,14 @@ void disp_init(void)
     };
     ESP_ERROR_CHECK(ledc_channel_config(&ccfg));
 #endif
+}
+
+#if DISP_LCD_RGB
+void disp_backlight(int percent) { rgb_board_light(percent); }
+
+void disp_init(void)
+{
+    rgb_board_start();
     panel_up();
     s_ready = 1;
     ESP_LOGI(TAG, "RGB bus %s, %dx%d, %d MHz, frame %s", PROFILE_NAME[s_profile], GFX_PW, GFX_PH, LCD_RGB_HZ / 1000000,
@@ -275,7 +272,7 @@ static void put(const canvas_t *cv)
     }
     uint16_t line[GFX_PW];
     for (int r = 0; r < cv->h; r++) {
-        const canvas_t one = { cv->px + r * GFX_PW, cv->y0 + r, 1, 0, 0 };
+        const canvas_t one = { cv->px + r * GFX_PW, cv->y0 + r, 1, 0, 0, 0 };
         gfx_pack565(&one, line);
         uint16_t *to = s_fb + (GFX_PH - 1 - one.y0) * GFX_PW;
         for (int x = 0; x < GFX_PW; x++) to[GFX_PW - 1 - x] = line[x];
@@ -293,5 +290,6 @@ uint32_t disp_frame_ms(void) { return 0; }
 void disp_full_next(void) { }
 uint32_t disp_lost(void) { return 0; }
 void disp_wait_idle(void) { }
+#endif
 
 #endif

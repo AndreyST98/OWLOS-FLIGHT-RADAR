@@ -10,9 +10,13 @@
  *   DISP_LCD_SPI   esp_lcd SPI panel IO, 8 bit commands (ILI9341, ST7796, GC9A01)
  *   DISP_LCD_RGB   a frame in the PSRAM on the S3's 16-bit RGB bus (the 5" boards, lcd_rgb.c)
  *   DISP_ILI9486   raw SPI, every byte padded to 16 bits (RPi LCD with shift registers)
+ *   DISP_ST77922   QSPI, the glass standing and the picture turned in software (Freenove FNK0104N, lcd_st77922.c)
  *   DISP_EPD       SSD1683 e-paper, bit-banged, 1 bit a pixel (core/paper.c)
  *   DISP_LCD_DSI   a frame in the PSRAM on the P4's MIPI-DSI, the panel standing (the Tab5, lcd_dsi.c)
  *   DISP_WAVE7     the Waveshare 7/7B through chipguyhere's library, the moving layer over it (lcd_wave7.c)
+ *   DISP_RGB_LAYER another maker's S3 RGB board through the same library, with its pins and clocks from
+ *                  here (the 5" CrowPanels, since the 0.17 beta: firmware/CMakeLists.txt RADAR_RGB_LAYER)
+ *   DISP_S3_LAYER  either of the two
  *   DISP_JC8012    the Guition JC8012P4A1C through chipguyhere's library, the panel standing, the moving
  *                  layer over it by columns (lcd_jc8012.c)
  * touch: TOUCH_XPT_BITBANG, TOUCH_XPT_SPI (on the LCD bus), TOUCH_CST816, TOUCH_FT6336, TOUCH_GT911,
@@ -89,6 +93,46 @@
  * SDA 33 SCL 32 (rzeldent/platformio-espressif32-sunton). touch.c asks for it first and gives
  * the pins back when nobody answers: on the R version 33 is the XPT2046's chip select.
  * NOT run on a C version here */
+#define TOUCH_GT911_TOO 1
+#define PIN_I2C_SDA   33
+#define PIN_I2C_SCL   32
+
+#elif RADAR_DISPLAY == DISPLAY_2432S032_320x240
+/* ESP32-2432S032, the 3.2" CYD: classic ESP32, no PSRAM, ST7789 240x320 IPS. every pin is the 3.5"'s
+ * above, only the screen differs (rzeldent/platformio-espressif32-sunton, esp32-2432S032C/R/N.json,
+ * read 2026-11-25 beside esp32-3248S035R.json; checked 2026-11-26 against the maker's own schematics,
+ * ESP32-2432S032-MCU and -LCM V1.0, and demos: every pin the same). the 3.5" build on it: garbled and
+ * flickering, its owner says. NOT run on one here: a viewer asked for it and has one. sold as R
+ * (XPT2046 on the screen's bus), C (GT911) and N (no touch): touch.c asks for the GT911 first, as on
+ * the 3.5". the screen's reset is the ESP32's EN, the backlight a MOSFET: 27 high is on */
+#define DISP_LCD_SPI   1
+#define LCD_CHIP_ST7789 1
+#define PIN_LCD_SCLK  14
+#define PIN_LCD_MOSI  13
+#define PIN_LCD_MISO  12        // only the touch reads it
+#define PIN_LCD_DC     2
+#define PIN_LCD_CS    15
+#define PIN_LCD_RST   (-1)
+#define PIN_LCD_BL    27
+/* SPI mode 3, as the maker's demos (Arduino_GFX's ST7789 on an ESP32) and rzeldent drive it; the
+ * radar's other ST7789s run 0. 40 MHz: the maker's demos ask 80, rzeldent 24 */
+#define LCD_SPI_MODE   3
+#define LCD_SPI_HZ    (40 * 1000 * 1000)
+#define LCD_MADCTL    0xA0      // MY|MV, RGB: the maker's demos' landscape (rotation 3). FLIP turns it over
+/* the 2.8" CYD's size on the same chip: its strips and the second core on half of each (see there) */
+#define DISP_STRIP    24
+#define DISP_HELPER   1
+#define DISP_HELPER_HALF 1
+/* an IPS panel, inverted (rzeldent: DISPLAY_IPS, the maker's Arduino_GFX demos: IPS). RGB in the JSONs
+ * and the maker's Arduino_GFX demos, BGR in its one TFT_eSPI file: RGB first, BGR behind BOOT */
+#define LCD_INVERT     1
+#define LCD_PROFILES   2
+#define LCD_ORDER      { 0, 1 }
+#define TOUCH_XPT_SPI 1
+#define PIN_T_CS      33
+#define PIN_T_IRQ     36
+#define PIN_BUTTON     0
+/* the C: GT911 at 0x5D on SDA 33 SCL 32 (its reset 25 and interrupt 21 left alone, as on the 3.5") */
 #define TOUCH_GT911_TOO 1
 #define PIN_I2C_SDA   33
 #define PIN_I2C_SCL   32
@@ -276,8 +320,15 @@
  * viewer's V1.3 runs it (2026-11-05): picture, touch, 3 fps on the radar with one core. V1.0 to
  * V1.2 not seen yet. the backlight and the touch's reset are behind a chip of the board's own,
  * lcd_rgb.c. its speaker, microphone and SD card are on pins shared through a switch on the board,
- * none of them is driven here */
-#define DISP_LCD_RGB   1
+ * none of them is driven here. since the 0.17 beta the moving layer, experimental: not run on one yet */
+#if RADAR_RGB_LAYER
+#define DISP_RGB_LAYER 1        // chipguyhere's 7/7B library feeds the panel with the pins below, the moving layer over it
+#define DISP_STRIP     4        // rows a strip of the background, drawn on the second core (main.c bg_task), as on the Waveshare 7
+#else
+#define DISP_LCD_RGB   1        // up to 0.16, and when firmware/CMakeLists.txt takes the layer away
+#define DISP_STRIP    12        // 16 left no room in the RAM for the second core's strip, on a V1.3
+#define DISP_HELPER   1
+#endif
 #define LCD_RGB_DATA   21, 47, 48, 45, 38,  9, 10, 11, 12, 13, 14,  7, 17, 18, 3, 46   // blue, green, red, lowest bit first
 #define PIN_LCD_HSYNC 40
 #define PIN_LCD_VSYNC 41
@@ -285,8 +336,6 @@
 #define PIN_LCD_PCLK  39
 #define LCD_RGB_HZ    (16 * 1000 * 1000)
 #define LCD_BOARD_CHIP 1
-#define DISP_STRIP    12        // 16 left no room in the RAM for the second core's strip, on a V1.3
-#define DISP_HELPER   1
 #define LCD_PROFILES   2
 #define LCD_ORDER      { 0, 1 }
 #define TOUCH_GT911    1
@@ -298,8 +347,16 @@
 #elif RADAR_DISPLAY == DISPLAY_CROW50_800x480
 /* Elecrow CrowPanel 5.0" plain (DIS07050H), not the Advance. pins from the P2000 firmware that
  * already runs on this board: backlight is GPIO 2, high, and the touch is I2C on 19 and 20 with a
- * PCA9557 at 0x18. the Advance's 15 and 16 are green bits of the picture here */
-#define DISP_LCD_RGB   1
+ * PCA9557 at 0x18. the Advance's 15 and 16 are green bits of the picture here. since the 0.17 beta
+ * the moving layer, experimental: not run on one yet */
+#if RADAR_RGB_LAYER
+#define DISP_RGB_LAYER 1        // chipguyhere's 7/7B library feeds the panel with the pins below, the moving layer over it
+#define DISP_STRIP     4        // rows a strip of the background, drawn on the second core (main.c bg_task), as on the Waveshare 7
+#else
+#define DISP_LCD_RGB   1        // up to 0.16, and when firmware/CMakeLists.txt takes the layer away
+#define DISP_STRIP    12
+#define DISP_HELPER   1
+#endif
 #define LCD_RGB_DATA   8, 3, 46, 9, 1,  5, 6, 7, 15, 16, 4,  45, 48, 47, 21, 14   // blue, green, red, lowest bit first
 #define PIN_LCD_HSYNC 39
 #define PIN_LCD_VSYNC 41
@@ -314,8 +371,6 @@
 #define LCD_RGB_V_BACK  8
 #define LCD_RGB_SYNC_IDLE_LOW 1
 #define PIN_LCD_BL     2        // high = lit
-#define DISP_STRIP    12
-#define DISP_HELPER   1
 #define LCD_PROFILES   2
 #define LCD_ORDER      { 0, 1 }
 #define TOUCH_GT911    1
@@ -465,10 +520,41 @@
 #define TOUCH_JC8012   1
 #define PIN_BUTTON    35        // BOOT, pulled up on the board
 
+#elif RADAR_DISPLAY == DISPLAY_FNK0104N_480x320
+/* Freenove FNK0104N, 3.5": an ESP32-S3R8 (8 MB octal PSRAM), ST77922 320x480 IPS on QSPI with its
+ * own touch, an ES8311 codec, a WS2812, an SD slot. pins from Freenove's library for it
+ * (github.com/Freenove/Freenove_ESP32_S3_Display, Libraries/FNK0104N/TFT_eSPI_v2.5.43.zip:
+ * ST77922.h, ST77922_Touch.h) and its schematic, the LED's and BOOT's from their sketches. its
+ * USB-C is the S3's own USB. run on one 2026-11-28: picture, colours and touch right. the touch
+ * reports again only once its whole table is read (touch.c). brought in by LazyManJoe (pull
+ * request #17, issue #16), who wrote it and ran it on the board; numbered 21 here, 20 is the 3.2" CYD */
+#define DISP_ST77922   1
+#define PIN_LCD_SCLK  12        // all on SPI2's own pins
+#define PIN_LCD_D0    11
+#define PIN_LCD_D1    13
+#define PIN_LCD_D2    14
+#define PIN_LCD_D3     9
+#define PIN_LCD_CS    10
+#define PIN_LCD_BL    41        // through a BSS138, high = lit. no reset pin
+/* Freenove run it at 80 MHz. 40 is plenty for a 480x320 frame on four lines (about 15 ms) and
+ * leaves room: try 80 here if it stays clean */
+#define LCD_SPI_HZ    (40 * 1000 * 1000)
+#define DISP_STRIP    16        // 320 / 16 = 20 strips, every one the same width on the glass
+#define TOUCH_ST77922  1
+#define ST77922_TP_ADDR 0x55
+#define PIN_I2C_SDA   38
+#define PIN_I2C_SCL   39
+#define I2C_BUS_HZ    100000    // Freenove's speed for it
+#define PIN_T_RST     48
+#define PIN_T_IRQ     47        // not used: the chip is asked
+#define PIN_BUTTON     0        // BOOT
+#define PIN_LED_WS2812 40       // one WS2812B, green red blue (Freenove's TYPE_GRB)
+
 #elif RADAR_DISPLAY == DISPLAY_EPD_400x300 || RADAR_DISPLAY == DISPLAY_EPD_792x272
-/* Elecrow CrowPanel e-paper 4.2" (400x300) and 5.79" (792x272), ESP32-S3. NOT run on
- * hardware yet: panel pins and command sequences are ViewOwl's (ViewOwl.ESP32_EPD.Client),
- * the dial and key pins come from Elecrow's 5.79 key example, the 4.2 is assumed the same */
+/* Elecrow CrowPanel e-paper 4.2" (400x300) and 5.79" (792x272), ESP32-S3 N8R8. panel pins and command
+ * sequences are ViewOwl's (ViewOwl.ESP32_EPD.Client). the 4.2" runs this radar (2026-11-22, 4 greys,
+ * drawn on top in 1.2 s); its keys are the same as the 5.79"'s in Elecrow's 4.2" wiki and in
+ * Mischianti's pinout of it, not yet pressed here. the 5.79" ran the WiFi radar */
 #define DISP_EPD       1
 #define EPD_PIN_SCK   12
 #define EPD_PIN_MOSI  11
@@ -508,11 +594,48 @@
 #define DISP_HELPER_HALF 0      // 0: the second core's strips are its own, under this core's (main.c)
 #endif
 
+/* chipguyhere's 7/7B library feeds an S3 RGB panel, the moving layer over it (lcd_wave7.c): the Waveshare
+ * 7/7B on their own board, the 5" CrowPanels with their pins and clocks from above */
+#ifndef DISP_WAVE7
+#define DISP_WAVE7 0
+#endif
+#ifndef DISP_RGB_LAYER
+#define DISP_RGB_LAYER 0
+#endif
+#define DISP_S3_LAYER (DISP_WAVE7 || DISP_RGB_LAYER)
+#if RADAR_RGB_LAYER && !DISP_RGB_LAYER
+#error "firmware/CMakeLists.txt gives this board the moving layer (RADAR_RGB_LAYER), and its board.h block has no DISP_RGB_LAYER"
+#endif
+
+/* the clocks round a row and a frame on the RGB bus: the 5" panels' unless the board names its own */
+#if DISP_LCD_RGB || DISP_RGB_LAYER
+#ifndef LCD_RGB_H_PULSE
+#define LCD_RGB_H_PULSE 4
+#endif
+#ifndef LCD_RGB_H_BACK
+#define LCD_RGB_H_BACK 8
+#endif
+#ifndef LCD_RGB_H_FRONT
+#define LCD_RGB_H_FRONT 8
+#endif
+#ifndef LCD_RGB_V_PULSE
+#define LCD_RGB_V_PULSE 4
+#endif
+#ifndef LCD_RGB_V_BACK
+#define LCD_RGB_V_BACK 8
+#endif
+#ifndef LCD_RGB_V_FRONT
+#define LCD_RGB_V_FRONT 8
+#endif
+#endif
+
 // raw touch units across the screen, for the sanity check of a stored alignment
 #if TOUCH_CST816
 #define TOUCH_RAW_SPAN 240
 #elif TOUCH_FT6336
 #define TOUCH_RAW_SPAN 320      // it counts screen pixels, 240x320 standing
+#elif TOUCH_ST77922
+#define TOUCH_RAW_SPAN 480      // the glass's pixels, 320x480 standing: the long way is the picture's width
 #elif TOUCH_GT911
 #define TOUCH_RAW_SPAN GFX_PW   // so does this one, lying down
 #elif TOUCH_BSP || TOUCH_JC8012

@@ -23,7 +23,10 @@ const fmt = (n) => n.toLocaleString('en-US');
 const BOARDS = {
   ili9341: { name: '2.8" CYD', spec: 'ESP32, 320x240, resistive touch', chip: 'esp32', w: 320, h: 240, inch: 2.8, touch: 'resistive', twin: 'Twin1', shot: '02-live.png', yellow: true, screens: 'three' },
   st7796: { name: '3.5" CYD', spec: 'ESP32, 480x320, touch', chip: 'esp32', w: 480, h: 320, inch: 3.5, touch: 'resistive or capacitive', twin: 'Twin2', shot: 'st7796/02-live.png', yellow: true },
+  esp2432s032: { name: '3.2" CYD', spec: 'ESP32-2432S032, 320x240 IPS, touch, experimental', chip: 'esp32', w: 320, h: 240, inch: 3.2, touch: 'resistive or capacitive', twin: 'Twin1', shot: '02-live.png', yellow: true, screens: 'two' },
   ili9486: { name: '3.5" RPi LCD', spec: 'on OWLOSAirQuality, no touch', chip: 'esp32', w: 480, h: 320, inch: 3.5, touch: 'none', twin: 'Twin2', shot: 'ili9486/03-picked-heavy.png' },
+  // LazyManJoe's (pull request #17): the ST77922 on QSPI, its own touch. USB-C is the S3's own USB
+  fnk0104n: { name: '3.5" Freenove FNK0104N', spec: 'ESP32-S3, 480x320 IPS, capacitive touch, experimental', chip: 's3', w: 480, h: 320, inch: 3.5, touch: 'capacitive', twin: 'Twin2', shot: 'st7796/02-live.png' },
   gc9a01: { name: '1.28" round', spec: 'Elecrow CrowPanel, ESP32-C3', chip: 'c3', w: 240, h: 240, inch: 1.28, touch: 'capacitive', round: true, twin: 'Twin4', shot: 'gc9a01/03-picked-heavy.png' },
   nmcydc5: { name: '2.8" NM-CYD-C5', spec: 'ESP32-C5, 320x240, resistive touch', chip: 'c5', w: 320, h: 240, inch: 2.8, touch: 'resistive', twin: 'Twin1', shot: '02-live.png', screens: 'two' },
   zlx2: { name: '2.8" ZLX-ESP32-2', spec: 'ESP32-C5, 320x240, resistive touch, experimental', chip: 'c5', w: 320, h: 240, inch: 2.8, touch: 'resistive', twin: 'Twin1', shot: '02-live.png', screens: 'two' },
@@ -50,10 +53,13 @@ const WX_PAGES = ['dial', 'pressure', 'temperature'];  // the WEATHER look's pag
 const WX_EVERY_MS = 30 * 60 * 1000;                    // a screen's forecast asked again, as often as the board asks
 const WX_RETRY_MS = 60 * 1000;                         // and after an answer that did not come
 const RANGES = [2, 5, 10, 25, 50, 100, 250];
-const SWITCHES = { vectors: 'Vectors', clock: 'UTC clock', block: 'Data block', conflict: 'Conflict' };
+const SWITCHES = { vectors: 'Vectors', clock: 'UTC clock', block: 'Data block', conflict: 'Conflict', type: 'Type, not height' };   // type: 0.17 on, issue #12
 const BACKLIGHTS = [100, 50, 25, 10];                  // the board's BACKLIGHT steps, % as core/ui.h has them
 const ALERTS = ['storm', 'pressure', 'air', 'radiation'];   // the board's weather warnings: bit k is WXA_* k (core/weather.h)
 const NAMES = ['soft', 'thin', 'bold'];                // the map's names on the dark looks, core/ui.h NAMES_*, in its order
+/* the weather and the look taking turns, minutes: the steps of the board's WEATHER FOR (0 off) and LOOK FOR, core/ui.c
+ * TURN_WX and TURN_LOOK. the console's words: wx_for=off|1|2.., look_for=1|2.. */
+const TURNS = { wx_for: [0, 1, 2, 3, 5, 10], look_for: [1, 2, 3, 5, 10, 15, 30, 60] };
 /* the board's weather units: the console's words, in the order core/ui.h numbers them, 0 auto (home's country's own),
  * and what a chip says */
 const UNITS = {
@@ -120,7 +126,7 @@ class Screen {
     this.canvas.className = 'screen';
     this.canvas.setAttribute('aria-label', "the radar's screen");
     this.finger = { down: 0, pressed: 0, x: 0, y: 0 };
-    this.opts = { vectors: 0, beam_step: 0, clock: 0, block: 0, autopilot: 0, lost: 0, conflict: 0, fl_lo: 0, fl_hi: 0 };
+    this.opts = { vectors: 0, beam_step: 0, clock: 0, block: 0, autopilot: 0, lost: 0, conflict: 0, fl_lo: 0, fl_hi: 0, type: 0 };
     this.m = null;
     this.drawn = false;
     this.last = 0;
@@ -193,7 +199,7 @@ class Screen {
 
   setOpts() {
     const o = this.opts;
-    this.m._twin_opt(o.vectors, o.beam_step, o.clock, o.block, o.autopilot, o.lost, o.conflict, o.fl_lo, o.fl_hi);
+    this.m._twin_opt(o.vectors, o.beam_step, o.clock, o.block, o.autopilot, o.lost, o.conflict, o.fl_lo, o.fl_hi, o.type);
   }
 
   /* one setting by its console word. false: no such thing */
@@ -204,7 +210,7 @@ class Screen {
       this.apply({ look: LOOKS.indexOf(value) });
     } else if (name === 'range' && Number(value) >= 2 && Number(value) <= 250) {
       this.apply({ range: Number(value) });
-    } else if (name in SWITCHES && ['on', 'off'].includes(value)) {
+    } else if (name in SWITCHES && this.opts[name] !== undefined && ['on', 'off'].includes(value)) {   // undefined: the board has no such switch
       this.opts[name] = value === 'on' ? 1 : 0;
       this.setOpts();
     } else if (name === 'names' && NAMES.includes(value) && this.m._twin_names) {
@@ -230,7 +236,7 @@ class Screen {
     // a board before 0.16 (no alerts) has three looks. one flashed back from a beta can keep WEATHER's 3, which it draws as MAP
     const look = c.alerts === undefined && c.look >= LOOKS.indexOf('weather') ? LOOKS.indexOf('map') : c.look;
     this.apply({ range: c.range, up: c.up, theme: c.theme, look, map: c.map, ground: c.ground, dist_unit: c.dist_unit, alt_unit: c.alt_unit, labels: c.labels });
-    Object.assign(this.opts, { vectors: c.vectors, beam_step: c.beam_step, clock: c.clock, block: c.block, autopilot: c.autopilot, lost: c.lost, conflict: c.conflict, fl_lo: c.fl_lo, fl_hi: c.fl_hi });
+    Object.assign(this.opts, { vectors: c.vectors, beam_step: c.beam_step, clock: c.clock, block: c.block, autopilot: c.autopilot, lost: c.lost, conflict: c.conflict, fl_lo: c.fl_lo, fl_hi: c.fl_hi, type: c.type });   // type: undefined on a board before 0.17, which has none
     this.setOpts();
     if (c.bare !== undefined) {                        // the radar without its panel: a board before 0.13 does not say
       this.m._twin_bare(c.bare);
@@ -303,12 +309,17 @@ class Screen {
     if (!url) {
       return;
     }
-    const answer = await fetch(url);
+    /* 15 s at most: one that never came held the map's making open, and a new home or range never got its map
+     * till a reload (the 2026-11-27 review) */
+    const answer = await fetch(url, AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {});
     if (!answer.ok) {
       return;
     }
     const bytes = new Uint8Array(await answer.arrayBuffer());
     const at = m._malloc(bytes.length);
+    if (!at) {                                         // the twin's memory full: this tile left out
+      return;
+    }
     m.HEAPU8.set(bytes, at);
     m._twin_map_tile(k, at, bytes.length);
     m._free(at);
@@ -413,7 +424,21 @@ function remember() {
 function addUnit({ mac, name, build, online = false, zoom = 1, usb = null }) {
   const screen = new Screen(BOARDS[build].twin);
   screen.zoom = zoom;
-  const u = { mac, name, build, online, usb, version: '', wifi: null, nets: [], port: null, link: null, planes: 0, sky: [], screen, ready: screen.start() };
+  const u = { mac, name, build, online, usb, version: '', wifi: null, nets: [], port: null, link: null, planes: 0, sky: [], screen };
+  /* its twin started when first waited for (attach, its window): at load every board this browser knows started one,
+   * 16 MB of WebAssembly each, the ones not on the cable too (the 2026-11-27 review). rebuild sets a new one */
+  let ready = null;
+  Object.defineProperty(u, 'ready', {
+    get() {
+      if (!ready) {
+        ready = u.screen.start();
+      }
+      return ready;
+    },
+    set(p) {
+      ready = p;
+    },
+  });
   app.units.push(u);
   return u;
 }
@@ -445,18 +470,18 @@ function barState() {
   } else if (app.view === 'unit' && app.cur?.online) {
     const u = app.cur;
     text = browned(u) ? `${usbName(u.port)} / ${esc(BOARDS[u.build].name)} / TOO LITTLE POWER`
-      : `${usbName(u.port)} / ${esc(BOARDS[u.build].name)} / ${u.version} / ${u.wifi ? 'WIFI' : 'NO WIFI'} / ${u.planes} PLANES`;
+      : `${usbName(u.port)} / ${esc(BOARDS[u.build].name)} / ${esc(u.version)} / ${u.wifi ? 'WIFI' : 'NO WIFI'} / ${u.planes} PLANES`;
   } else if (app.view === 'unit' && app.cur) {
     text = 'NOT CONNECTED';
   } else {
     text = `${here().length} OF ${app.units.length} CONNECTED`;
   }
   if (old) {
-    text += ` <button class="baract" data-update="${old.mac}">${esc(old.name.toUpperCase())} RUNS ${old.version}: UPDATE</button>`;
+    text += ` <button class="baract" data-update="${esc(old.mac)}">${esc(old.name.toUpperCase())} RUNS ${esc(old.version)}: UPDATE</button>`;
   }
   const waits = here().find((u) => u.aligning);
   if (waits) {
-    text += ` <button class="baract" data-skip="${waits.mac}">${esc(waits.name.toUpperCase())}: SKIP THE CROSSES</button>`;
+    text += ` <button class="baract" data-skip="${esc(waits.mac)}">${esc(waits.name.toUpperCase())}: SKIP THE CROSSES</button>`;
   }
   return text;
 }
@@ -566,7 +591,7 @@ function renderBar() {
     chips.push(`<button class="uchip" data-all aria-pressed="${app.view === 'all'}">ALL</button>`);
   }
   for (const u of app.units) {
-    chips.push(`<button class="uchip${u.online ? '' : ' off'}" data-u="${u.mac}" aria-pressed="${app.view === 'unit' && app.cur === u}"><i></i>${esc(u.name.toUpperCase())}</button>`);
+    chips.push(`<button class="uchip${u.online ? '' : ' off'}" data-u="${esc(u.mac)}" aria-pressed="${app.view === 'unit' && app.cur === u}"><i></i>${esc(u.name.toUpperCase())}</button>`);
   }
   if ('serial' in navigator) {
     chips.push('<button class="uchip add" data-add>+ ADD A BOARD</button>');
@@ -699,6 +724,21 @@ function setOne(u, name, value) {
   if (name === 'names' && u && u.cfg?.names === undefined) {   // the map's names: a board before 0.16.2 draws them one way only
     return false;
   }
+  if (TURNS[name]) {                                   // the weather and the look taking turns: a board before 0.17 has none
+    const m = value === 'off' ? 0 : Number(value);
+    if (!u?.link || !TURNS[name].includes(m) || u.cfg?.[name] === undefined) {
+      return false;
+    }
+    u.link.send(`OWLOS SET ${JSON.stringify({ [name]: m })}`).then(() => u.link.send('OWLOS GET')).catch((e) => console.warn(e));
+    return true;
+  }
+  if (name === 'led_screen') {                         // the LED's events on the board's screen too: a board before 0.17 has none
+    if (!u?.link || !['on', 'off'].includes(value) || u.cfg?.led_screen === undefined) {
+      return false;
+    }
+    u.link.send(`OWLOS SET ${JSON.stringify({ led_screen: value === 'on' ? 1 : 0 })}`).then(() => u.link.send('OWLOS GET')).catch((e) => console.warn(e));
+    return true;
+  }
   if (name === 'alerts') {                             // the weather's warnings on every look: a board that says none has none
     const mask = alertMask(value);
     if (!u?.link || mask < 0 || u.cfg?.alerts === undefined) {
@@ -729,14 +769,19 @@ function setOne(u, name, value) {
 const FILES = {
   info: (u) => unitFacts(u).map(([k, v]) => `${k}: ${v}`),
   config: (u) => {
+    if (!u.screen.m) {                                 // its twin not started yet: nothing to read from
+      return u.online ? ['(starting, ask again)'] : ['(not connected)'];
+    }
     const c = u.screen.cfg();
     return [`theme=${THEMES[c.theme]}`, `look=${LOOKS[c.look]}`, `range=${Math.round(c.range)}`, `flip=${u.cfg?.flip ? 'on' : 'off'}`,
       ...(u.cfg?.backlight !== undefined ? [`backlight=${BACKLIGHTS[u.cfg.backlight]}`] : []),
       ...(u.cfg?.night !== undefined ? [`night=${u.cfg.night ? BACKLIGHTS[u.cfg.night] : 'off'}`] : []),
       ...(u.cfg?.alerts !== undefined ? [`alerts=${alertWords(u.cfg.alerts)}`] : []),
       ...(u.cfg?.names !== undefined ? [`names=${NAMES[c.names] ?? NAMES[0]}`] : []),
+      ...Object.keys(TURNS).filter((k) => u.cfg?.[k] !== undefined).map((k) => `${k}=${u.cfg[k] || 'off'}`),
+      ...(u.cfg?.led_screen !== undefined ? [`led_screen=${u.cfg.led_screen ? 'on' : 'off'}`] : []),
       ...Object.entries(UNITS).filter(([, n]) => u.cfg?.[n.key] !== undefined).map(([name, n]) => `${name}=${n.words[u.cfg[n.key]] ?? 'auto'}`),
-      ...Object.keys(SWITCHES).map((k) => `${k}=${u.screen.opts[k] ? 'on' : 'off'}`)];
+      ...Object.keys(SWITCHES).filter((k) => u.screen.opts[k] !== undefined).map((k) => `${k}=${u.screen.opts[k] ? 'on' : 'off'}`)];
   },
   wifi: (u) => (u.nets?.length ? [...u.nets, '(passwords go in, never out)'] : ['no network set']),
   log: (u) => logLines(u),
@@ -754,7 +799,8 @@ const boardApi = {
   settings: [...THEMES.map((v) => `theme=${v}`), ...LOOKS.map((v) => `look=${v}`), ...RANGES.map((v) => `range=${v}`), ...Object.keys(SWITCHES).flatMap((k) => [`${k}=on`, `${k}=off`]), 'flip=on', 'flip=off',
     ...BACKLIGHTS.map((p) => `backlight=${p}`), 'night=off', ...BACKLIGHTS.slice(1).map((p) => `night=${p}`),
     'alerts=all', 'alerts=none', ...ALERTS.map((a) => `alerts=${a}`), ...NAMES.map((v) => `names=${v}`),
-    ...Object.entries(UNITS).flatMap(([name, n]) => n.words.map((w) => `${name}=${w}`)), ...WX_PAGES.map((p) => `wxpage=${p}`)],
+    ...Object.entries(UNITS).flatMap(([name, n]) => n.words.map((w) => `${name}=${w}`)), ...WX_PAGES.map((p) => `wxpage=${p}`),
+    ...Object.entries(TURNS).flatMap(([k, steps]) => steps.map((m) => `${k}=${m || 'off'}`)), 'led_screen=on', 'led_screen=off'],
   set: setOne,
   async send(u, line) {
     if (!u.link) {
@@ -1355,6 +1401,9 @@ async function update(u, ver = follows(u)) {
   if (!u.link) {
     throw new Error(`${u.name} is not connected`);
   }
+  if (app.busy || app.settling) {                      // two at once took each other's place on the page
+    throw new Error(`${app.busy ? app.busy.name : 'a board'} is being flashed: one at a time`);
+  }
   manage();
   const port = u.port;
   app.port = port;                                     // the connect window is about this port now
@@ -1377,8 +1426,14 @@ async function updateThen(u, ver = follows(u)) {
 }
 
 async function updateAll() {
-  for (const u of here().filter((v) => older(v.version, follows(v)))) {
-    await update(u);
+  try {
+    for (const u of here().filter((v) => older(v.version, follows(v)))) {
+      await update(u);
+    }
+  } catch (e) {                                        // one that failed: said, not "Flashing 37%" left up for good
+    console.warn(e);
+    trouble('Flashing stopped', `${e.message}. The boards after it were not flashed.`);
+    return;
   }
   showAll();
 }
@@ -1521,7 +1576,10 @@ function panePart(u, tab) {
       <button class="btn quiet save">SEND TO THE BOARD</button>
       <small class="saved">They go to the board over the cable, never to a server of ours. A town is looked up on OpenStreetMap.</small>`;
     pane.querySelectorAll('[data-forget]').forEach((el) => {
-      el.addEventListener('click', () => term.run(`wifi forget --board ${short(u)} ${el.dataset.forget}`));
+      /* the name in single quotes, its own ' as '\'': pasted bare, "Name's iPhone" was a quote not closed and a
+       * network named x;flash ran flash (the 2026-11-27 review) */
+      const quoted = `'${el.dataset.forget.replaceAll("'", "'\\''")}'`;
+      el.addEventListener('click', () => term.run(`wifi forget --board ${short(u)} ${quoted}`));
     });
     pane.querySelector('.save').addEventListener('click', async () => {
       const set = {};
@@ -1553,11 +1611,13 @@ function panePart(u, tab) {
     const looks = u && u.cfg?.alerts === undefined ? LOOKS.slice(0, 3) : LOOKS;   // a board before 0.16 has no WEATHER
     pane.innerHTML = `<div class="field"><span>Look</span><div class="chips">${looks.map((l, i) => `<button class="chip" data-set="look=${l}" aria-pressed="${c.look === i}">${l.toUpperCase()}</button>`).join('')}</div></div>
       ${c.look === LOOKS.indexOf('weather') ? `<div class="field"><span>Weather page</span><div class="chips">${WX_PAGES.map((p, i) => `<button class="chip" data-set="wxpage=${p}" aria-pressed="${s.wxPage() === i}">${p.toUpperCase()}</button>`).join('')}</div></div>` : ''}
+      ${u?.cfg?.wx_for !== undefined ? `<div class="field"><span>The weather by itself, for</span><div class="chips">${TURNS.wx_for.map((m) => `<button class="chip" data-set="wx_for=${m || 'off'}" aria-pressed="${u.cfg.wx_for === m}">${m ? `${m} MIN` : 'OFF'}</button>`).join('')}</div></div>
+      <div class="field"><span>Then the look, for</span><div class="chips">${TURNS.look_for.map((m) => `<button class="chip" data-set="look_for=${m}" aria-pressed="${u.cfg.look_for === m}">${m} MIN</button>`).join('')}</div></div>` : ''}
       <div class="field"><span>Colours</span><div class="chips">${THEMES.map((t, i) => `<button class="chip" data-set="theme=${t}" aria-pressed="${c.theme === i}">${t.toUpperCase()}</button>`).join('')}</div></div>
       ${!u || u.cfg?.names !== undefined ? `<div class="field"><span>Names on the dark maps</span><div class="chips">${NAMES.map((n, i) => `<button class="chip" data-set="names=${n}" aria-pressed="${c.names === i}">${n.toUpperCase()}</button>`).join('')}</div></div>` : ''}
       <label>Range: <b class="rangeword">${Math.round(c.range)}</b> km<input type="range" class="range" min="0" max="${RANGES.length - 1}" value="${range}"></label>
-      <div class="field"><span>On the radar</span><div class="chips">${Object.entries(SWITCHES).map(([k, v]) => `<button class="chip" data-set="${k}=${s.opts[k] ? 'off' : 'on'}" aria-pressed="${!!s.opts[k]}">${v.toUpperCase()}</button>`).join('')}</div></div>
-      ${u ? `<div class="field"><span>The board's screen</span><div class="chips"><button class="chip" data-set="flip=${u.cfg?.flip ? 'off' : 'on'}" aria-pressed="${!!u.cfg?.flip}">UPSIDE DOWN</button></div></div>` : ''}
+      <div class="field"><span>On the radar</span><div class="chips">${Object.entries(SWITCHES).filter(([k]) => s.opts[k] !== undefined).map(([k, v]) => `<button class="chip" data-set="${k}=${s.opts[k] ? 'off' : 'on'}" aria-pressed="${!!s.opts[k]}">${v.toUpperCase()}</button>`).join('')}</div></div>
+      ${u ? `<div class="field"><span>The board's screen</span><div class="chips"><button class="chip" data-set="flip=${u.cfg?.flip ? 'off' : 'on'}" aria-pressed="${!!u.cfg?.flip}">UPSIDE DOWN</button>${u.cfg?.led_screen !== undefined ? `<button class="chip" data-set="led_screen=${u.cfg.led_screen ? 'off' : 'on'}" aria-pressed="${!!u.cfg.led_screen}">LED ALERTS ON SCREEN</button>` : ''}</div></div>` : ''}
       ${u?.cfg?.backlight !== undefined ? `<div class="field"><span>Backlight</span><div class="chips">${BACKLIGHTS.map((p, i) => `<button class="chip" data-set="backlight=${p}" aria-pressed="${u.cfg.backlight === i}">${p}%</button>`).join('')}</div></div>` : ''}
       ${u?.cfg?.night !== undefined ? `<div class="field"><span>At night, from dusk till dawn at home</span><div class="chips">${BACKLIGHTS.map((p, i) => `<button class="chip" data-set="night=${i ? p : 'off'}" aria-pressed="${u.cfg.night === i}">${i ? `${p}%` : 'OFF'}</button>`).join('')}</div></div>` : ''}
       ${u?.cfg?.alerts !== undefined ? `<div class="field"><span>Weather warnings, on every look</span><div class="chips">${ALERTS.map((a, i) => `<button class="chip" data-set="alerts=${alertWords(u.cfg.alerts ^ (1 << i))}" aria-pressed="${!!(u.cfg.alerts & (1 << i))}">${a.toUpperCase()}</button>`).join('')}</div></div>` : ''}
@@ -1923,13 +1983,39 @@ addEventListener('keydown', (e) => {
 
 /* --- start --- */
 
+/* a board's screen on the page's view now: told by an observer, so one scrolled away is not drawn. drawn till told.
+ * every board's twin was drawn at 15 frames a second while its window was open, off the view too, a 1280x800 one
+ * 4 MB a frame (the 2026-11-27 review) */
+const inSight = new WeakMap();
+const sightWatch = 'IntersectionObserver' in window
+  ? new IntersectionObserver((seen) => {
+    for (const e of seen) {
+      inSight.set(e.target, e.isIntersecting);
+    }
+  })
+  : null;
+
+function inView(canvas) {
+  if (!sightWatch) {
+    return true;
+  }
+  if (!inSight.has(canvas)) {
+    inSight.set(canvas, true);
+    sightWatch.observe(canvas);
+  }
+  return inSight.get(canvas);
+}
+
 function tickAll(now) {
   requestAnimationFrame(tickAll);
-  if (hero.m && (scene.isShown() || (hero.canvas.isConnected && !desk.get('demo')?.root.hidden))) {
+  // the demo's: for the scene only while it shows no board's own picture
+  const heroInScene = scene.isShown() && !skyUnit?.screen.drawn;
+  if (hero.m && (heroInScene || (hero.canvas.isConnected && !desk.get('demo')?.root.hidden && inView(hero.canvas)))) {
     hero.frame(now);
   }
   for (const u of app.units) {
-    if (u.screen.m && ((u.screen.canvas.isConnected && !desk.get(u.mac)?.root.hidden) || (u === skyUnit && scene.isShown()))) {
+    const shown = u.screen.canvas.isConnected && !desk.get(u.mac)?.root.hidden && inView(u.screen.canvas);
+    if (u.screen.m && (shown || (u === skyUnit && scene.isShown()))) {
       u.screen.frame(now);
     }
   }
@@ -1969,7 +2055,7 @@ async function comeBack() {
     console.warn(e);
   }
   for (const k of kept) {
-    if (BOARDS[k.build]) {
+    if (BOARDS[k.build] && /^[0-9a-f]{12}$/i.test(k.mac ?? '')) {   // one kept by a page before the READY check: its MAC in shape
       addUnit(k);
     }
   }

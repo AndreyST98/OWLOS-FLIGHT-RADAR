@@ -98,18 +98,28 @@ void silhouette(canvas_t *cv, int kind, float x, float y, float heading, float s
  * it comes from that line's sine and cosine */
 
 static uint8_t *s_phi8;                  /* angle from straight up, 1/256 of 90 degrees, dx <= dy only */
-static uint16_t s_tri[G_RQ];             /* where row dy starts in it */
+/* where row dy starts in it. 32 bits: the 10.1"'s triangle is 74,305 long, and 16 bits wrapped past row 361, the
+ * angle wrong in four bands round N, E, S and W wherever the disc is drawn whole (the 2026-11-27 review) */
+static uint32_t s_tri[G_RQ];
 static CORE_BIG uint8_t s_ring[G_RQ * 16], s_dash[G_RQ * 16], s_glass[G_RQ + 1];
+/* the beam's afterglow and the ground's echo by how far behind the beam, built once: they were built again in every
+ * strip, 514 steps and half a kilobyte of the deepest stack */
+static uint8_t s_trail_lut[257], s_echo_lut[257];
 
 static float cover(float r, float R, float w) { return clampf(w * 0.5f + 0.5f - fabsf(r - R), 0, 1); }
 
 int scope_init(void)
 {
+    for (int i = 0; i <= 256; i++) {
+        const int f = 256 - i;
+        s_trail_lut[i] = (uint8_t)(80 * f * f >> 16);          // by distance behind the beam: no divide a pixel
+        s_echo_lut[i] = (uint8_t)(110 + (146 * f * f >> 16));   // the radar's ground: lit by the beam, then fading
+    }
     if (!s_phi8) s_phi8 = malloc(G_RQ * (G_RQ + 1) / 2);
     if (!s_phi8) return 0;
     int at = 0;
     for (int dy = 0; dy < G_RQ; dy++) {
-        s_tri[dy] = (uint16_t)at;
+        s_tri[dy] = (uint32_t)at;
         for (int dx = 0; dx <= dy; dx++) {
             float a = atan2f((float)dx, (float)dy) / (0.5f * 3.14159265f) * 256.0f;
             s_phi8[at++] = (uint8_t)(a + 0.5f > 255.0f ? 255.0f : a + 0.5f);
@@ -238,7 +248,8 @@ static ALWAYS_INLINE void disc_pass(ui_t *u, canvas_t *cv, const int radar, cons
     /* which texel lies under a pixel: the map is north up and a texel a pixel at the range it
      * was made for, the scope turns and stretches it. 1/65536 texel, a step per pixel along x */
     uint32_t gcol[GROUND_N], gpaint[GROUND_N];     // gpaint: what a texel adds, or is (classic), off the beam's trail
-    uint8_t  glev[GROUND_N], echo_lut[257];
+    uint8_t  glev[GROUND_N];
+    const uint8_t *const echo_lut = s_echo_lut, *const trail_lut = s_trail_lut;   // scope_init's
     float    gk = 0, gcu = 1, gsu = 0;
     int32_t  gdu = 0, gdv = 0, gmu = 0, gmv = 0;
     if (m) {
@@ -252,10 +263,6 @@ static ALWAYS_INLINE void disc_pass(ui_t *u, canvas_t *cv, const int radar, cons
         ground_paint(u, gcol, glev);
         for (int i = 0; i < GROUND_N; i++)
             gpaint[i] = classic ? gcol[i] : gfx_scale(gcol[i], radar ? glev[i] * 110u >> 8 : glev[i]);
-        for (int i = 0; i <= 256; i++) {               // the radar's ground: lit by the beam, then fading
-            int f = 256 - i;
-            echo_lut[i] = (uint8_t)(110 + (146 * f * f >> 16));
-        }
     }
     const uint16_t beam = (uint16_t)(u->beam / 360.0f * 65536.0f);
     const uint16_t up16 = (uint16_t)((uint32_t)u->cfg.up * 65536u / 360u);
@@ -263,11 +270,6 @@ static ALWAYS_INLINE void disc_pass(ui_t *u, canvas_t *cv, const int radar, cons
     const uint32_t RP16 = G_PR * 16, RQ16 = G_RQ * 16, RIM16 = G_SR * 16 + 4;
     const uint32_t glass = C_GLASS, prim = C_PRIM, focus = C_FOCUS;
     const int32_t bc = (int32_t)lroundf(cosf(u->beam * D2R) * 16384.0f), bs = (int32_t)lroundf(sinf(u->beam * D2R) * 16384.0f);
-    uint8_t trail_lut[257];                                        // by distance behind the beam: no divide a pixel
-    for (int i = 0; i <= 256; i++) {
-        int f = 256 - i;
-        trail_lut[i] = (uint8_t)(80 * f * f >> 16);
-    }
     const uint32_t trail_k = (256u << 16) / trail;
     /* the ground of a row is looked up first, in a loop of its own: the pixel loop below has
      * all the registers it can use already */
@@ -391,8 +393,11 @@ CORE_HOT static void disc(ui_t *u, canvas_t *cv)
         return;
     }
 #endif
-    if (look == LOOK_RADAR && !m) disc_pass(u, cv, 1, 0, NULL, 1, 1);
-    else disc_pass(u, cv, look == LOOK_RADAR, look == LOOK_CLASSIC, m, 1, 1);
+    /* paper: no sweep. a picture every few seconds would catch the beam anywhere, and its trail would
+     * change half the scope's pixels each time */
+    const int beam_on = !RADAR_EPAPER;
+    if (look == LOOK_RADAR && !m) disc_pass(u, cv, 1, 0, NULL, beam_on, 1);
+    else disc_pass(u, cv, look == LOOK_RADAR, look == LOOK_CLASSIC, m, beam_on, 1);
 }
 
 #if RADAR_OVERLAY
@@ -522,13 +527,13 @@ static void grid_frame(ui_t *u);
 static int clip_circle(float cx, float *ax, float *ay, float *bx, float *by, float r);
 static int plane_lost(const ui_t *u, const plane_t *p);
 
-/* a label's second line: the height, and what the radar's options add to it, the way a real data
- * block goes: FL280, up or down, >350 where the autopilot is taking it, 45 for 450 knots.
- * cv NULL: only how wide it comes out */
+/* a label's second line: the height (with TYPE the plane's type), and what the radar's options add to
+ * it, the way a real data block goes: FL280, up or down, >350 where the autopilot is taking it, 45 for
+ * 450 knots. cv NULL: only how wide it comes out */
 static int data_line(const ui_t *u, canvas_t *cv, int x, int y, const plane_t *p, uint32_t col)
 {
     char t[12], s[16];
-    fmt_alt(u, p, t, sizeof t, 1);
+    fmt_label(u, p, t, sizeof t);
     if (cv) micro_text(cv, x, y, t, C_DIM, 230, 1);
     int w = micro_width(t, 1);
     if (u->cfg.look != LOOK_RADAR || p->ground) return w;
@@ -607,11 +612,15 @@ static void conflicts(ui_t *u)
         for (int i = 0; i < s->n; i++) u->spot[i].alert = 0;
         return;
     }
-    /* an answer puts the planes in another order: the pairs are numbers in it, so a new answer is
-     * looked at at once. kept for up to a second, a red line joined two other planes meanwhile */
-    if (u->now - at < 1000u && s->updated == seen) return;
+    /* an answer puts the planes in another order: the pairs are numbers in it, so a new order is
+     * looked at at once. kept for up to a second, a red line joined two other planes meanwhile. the
+     * order is told by the planes themselves: one forgotten (sky_forget) moves the last into its slot
+     * with `updated` as it was, and a pair joined the wrong planes for a second (the 2026-11-27 review) */
+    uint32_t order = s->updated ^ (uint32_t)s->n;
+    for (int i = 0; i < s->n; i++) order = order * 31u + s->p[i].icao;
+    if (u->now - at < 1000u && order == seen) return;
     at = u->now;
-    seen = s->updated;
+    seen = order;
     for (int i = 0; i < s->n; i++) {
         const plane_t *p = &s->p[i];
         float km_s = p->gs * 1.852f / 3600.0f;
@@ -669,7 +678,7 @@ void scope_frame(ui_t *u)
         float x, y, sx, sy;
         plane_now(s, p, u->now, &x, &y);
         to_screen(u, x, y, &sx, &sy);
-        if (radar && u->opt.beam_step) {               // shown where the beam last saw it, till the next turn
+        if (radar && u->opt.beam_step && !RADAR_EPAPER) {   // shown where the beam last saw it, till the next turn
             float since = wrap360(u->beam - atan2f(sx - (float)view_cx(u), (float)SCY - sy) / D2R);
             plane_now(s, p, u->now - (uint32_t)(since * (BEAM_TURN_MS / 360.0f)), &x, &y);
             to_screen(u, x, y, &sx, &sy);
@@ -1058,7 +1067,7 @@ static void attribution(ui_t *u, canvas_t *cv)
  * here. the panel slides in over its right side from the three dots, or while a plane is picked:
  * the corners on the right move in with it --- */
 
-static void sky_status(const ui_t *u, char *buf, int sz, int *bad);
+void sky_status(const ui_t *u, char *buf, int sz, int *bad);
 
 static int sq_free(const ui_t *u, int x, int y, int w, int h)   // a box on the map, clear of its corners
 {
@@ -1220,10 +1229,7 @@ static void sq_chrome(ui_t *u, canvas_t *cv)
         font_text_clip(cv, &FONT_SMALL, 7, 4, where, ink, 255, w - 8);
         micro_text(cv, 7, 17, buf, bad ? (classic ? CL_ALARM : C_ALARM) : dim, 230, 1);
         // top right: the look, the three dots, and under them north and how to zoom
-        const int lx = look_x(u), pressed = u->t_down && !u->t_moved && u->t_hit == HIT_LOOK;
-        const char *name = LOOK_NAME[u->cfg.look < LOOKS ? u->cfg.look : 0];
-        if (classic) map_button(cv, lx, LOOK_Y, look_w(u), LOOK_H, name, pressed ? 2 : 0);
-        else button(cv, lx, LOOK_Y, look_w(u), LOOK_H, name, pressed ? 2 : 0);
+        look_button(u, cv, LOOK_NAME[u->cfg.look < LOOKS ? u->cfg.look : 0], classic);
         panel_dots(u, cv, right - 6 - DOTS_W, LOOK_Y, DOTS_W);
         int nx = right - 9 - micro_width("NORTH UP", 1) - 9;
         sq_card(u, cv, nx - 4, LOOK_Y + LOOK_H + 4, right - 9 - nx + 6, RADAR_HAS_TOUCH ? 16 : 9);
@@ -1297,6 +1303,22 @@ static void planes(ui_t *u, canvas_t *cv)
         const plane_t *p = &s->p[i];
         const spot_t *sp = &u->spot[i];
         if (!sp->vis) continue;
+        if (p->icao != u->sel) {                        // the picked one's line runs to the middle: not cut
+            /* the rows anything of it may reach: its glow and shape, its trail, its speed line, its pair's line.
+             * none in this strip: none of the work below, done for every plane in every strip, 54 strips a frame on
+             * the 3.5" (the 2026-11-27 review) */
+            int ya = sp->y - 26, yb = sp->y + 26;
+            if (sp->tn && sp->ty0 - 2 < ya) ya = sp->ty0 - 2;
+            if (sp->tn && sp->ty1 + 2 > yb) yb = sp->ty1 + 2;
+            if (sp->vy - 2 < ya) ya = sp->vy - 2;
+            if (sp->vy + 2 > yb) yb = sp->vy + 2;
+            if (sp->alert > i + 1 && sp->alert <= s->n) {
+                const spot_t *o = &u->spot[sp->alert - 1];
+                if (o->y - 2 < ya) ya = o->y - 2;
+                if (o->y + 2 > yb) yb = o->y + 2;
+            }
+            if (!gfx_touches(cv, ya, yb)) continue;
+        }
         uint32_t col = spot_colour(u, p, sp);
         const int gone = plane_lost(u, p);
         if (sp->alert > i + 1 && sp->alert <= s->n) {   // the pair: one line, from the first of the two
@@ -1338,14 +1360,14 @@ static void planes(ui_t *u, canvas_t *cv)
             gfx_line(cv, (float)view_cx(u), SCY, sp->x, sp->y, 1.0f, C_FOCUS, 60);
             if (speed_line) gfx_line(cv, sp->x, sp->y, sp->vx, sp->vy, 1.2f, C_FOCUS, 170);
             else gfx_line(cv, sp->x, sp->y, sp->x + km * k * sinf(a), sp->y - km * k * cosf(a), 1.2f, C_FOCUS, 170);
-            gfx_glow(cv, sp->x, sp->y, 16.0f, C_FOCUS, 100);
+            if (!RADAR_EPAPER) gfx_glow(cv, sp->x, sp->y, 16.0f, C_FOCUS, 100);
         } else if (speed_line && gfx_touches(cv, (sp->y < sp->vy ? sp->y : sp->vy) - 2, (sp->y > sp->vy ? sp->y : sp->vy) + 2)) {
             gfx_line(cv, sp->x, sp->y, sp->vx, sp->vy, 1.0f, col, 130);
         }
         if (!near) continue;
         if (u->cfg.look == LOOK_CLASSIC) {               // light ground: a dark edge round it, light does not show
             silhouette(cv, p->kind, sp->x, sp->y, head, size * 1.35f, INK, 200);
-        } else if (!gone) {
+        } else if (!gone && !RADAR_EPAPER) {           // paper: no glow, a grey smudge round every plane
             // phosphor: brighter for a moment after the beam went over it
             float since = u->cfg.look == LOOK_RADAR ? wrap360(u->beam - wrap360(atan2f((float)(sp->x - view_cx(u)), (float)(SCY - sp->y)) / D2R)) : 180.0f;
             int glow = (int)(70.0f + 100.0f * (1.0f - since / 360.0f));
@@ -1353,12 +1375,12 @@ static void planes(ui_t *u, canvas_t *cv)
         }
         silhouette(cv, p->kind, sp->x, sp->y, head, size, gfx_mix(col, C_FOCUS, 60), gone ? 110 : 255);
         uint32_t age = u->now - p->first;
-        if (age < 1600u) {                               // just showed up: a ring opens round it
+        if (age < 1600u && !RADAR_EPAPER) {              // just showed up: a ring opens round it
             float f = (float)age / 1600.0f;
             gfx_ring(cv, sp->x, sp->y, 5.0f + 16.0f * f, 1.0f, col, (int)(200 * (1.0f - f)));
         }
         if (picked) {                                    // four arcs turning round it, once in 3 s
-            float rot = (float)(u->now % 3000u) * (360.0f / 3000.0f);
+            float rot = RADAR_EPAPER ? 0.0f : (float)(u->now % 3000u) * (360.0f / 3000.0f);   // paper: standing
             for (int a4 = 0; a4 < 4; a4++)
                 gfx_arc(cv, sp->x, sp->y, 12.0f, rot + a4 * 90.0f - 20.0f, rot + a4 * 90.0f + 20.0f, 1.4f, C_FOCUS, 230);
         }
@@ -1424,7 +1446,7 @@ static int clock_text(const ui_t *u, char *buf, int sz)
 }
 
 // where the planes come from and how fresh they are, or what is wrong. bad: say it in the alarm colour
-static void sky_status(const ui_t *u, char *buf, int sz, int *bad)
+void sky_status(const ui_t *u, char *buf, int sz, int *bad)
 {
     if (u->net.demo) snprintf(buf, (size_t)sz, u->net.configured ? "NO WIFI" : "NO SETUP YET");
     else if (!u->net.wifi) snprintf(buf, (size_t)sz, u->snap.status == SKY_CONNECTING ? "CONNECTING" : "NO WIFI");
@@ -1455,7 +1477,7 @@ static uint32_t demo_why_col(const ui_t *u)
 // pick one (boot_banner): the demo's card waits till then, the two would cover each other
 static int demo_shown(const ui_t *u)
 {
-    return u->net.demo && !(ui_screen_name && u->now < UI_SCREEN_PICK_MS);
+    return u->net.demo && !(ui_screen_name && !u->started);
 }
 
 #if !RADAR_ROUND
@@ -1529,9 +1551,8 @@ static void corners(ui_t *u, canvas_t *cv)
         font_text_clip(cv, &FONT_SMALL, 9, 6, home_name(u), C_FOCUS, 255, cx - 40);
         sky_status(u, buf, sizeof buf, &bad);
         micro_text(cv, 9, 18, buf, bad ? C_ALARM : C_DIM, 230, 1);
-        // the look: a tap goes to the next one
-        button(cv, look_x(u), LOOK_Y, look_w(u), LOOK_H, LOOK_NAME[u->cfg.look < LOOKS ? u->cfg.look : 0],
-               u->t_down && !u->t_moved && u->t_hit == HIT_LOOK ? 2 : 0);
+        // the look: a tap on its right half goes to the next one, on its left half to the one before
+        look_button(u, cv, LOOK_NAME[u->cfg.look < LOOKS ? u->cfg.look : 0], 0);
         const char *up = u->cfg.up ? buf : "NORTH UP";
         if (u->cfg.up) snprintf(buf, sizeof buf, "UP %03d*", u->cfg.up);
         micro_text(cv, edge - 9 - micro_width(up, 1), LOOK_Y + LOOK_H + 4, up, u->cfg.up ? C_FOCUS : C_QUIET, 235, 1);
@@ -1621,7 +1642,12 @@ static void buttons(ui_t *u, canvas_t *cv, const char *a, const char *b, const c
     (void)a; (void)b; (void)c; (void)lit;
     int x = btn_x(0), w = 3 * BTN_W + 6;
     chamfer_box(cv, x, BTN_Y, w, BTN_H, C_PANEL, 170, C_QUIET, 220);
+#if RADAR_EPAPER
+    // the e-paper boards: their dial and keys (ui.c ui_key)
+    const char *l1 = u->sel ? "PRESS: NEXT  EXIT: LET GO" : "PRESS: NEAREST PLANE", *l2 = "DIAL: RANGE  MENU: LOOK";
+#else
     const char *l1 = u->sel ? "BOOT: NEXT PLANE" : "BOOT: NEAREST PLANE", *l2 = "HOLD BOOT: RANGE";
+#endif
     micro_text(cv, x + (w - micro_width(l1, 1)) / 2, BTN_Y + 8, l1, C_FOCUS, 250, 1);
     micro_text(cv, x + (w - micro_width(l2, 1)) / 2, BTN_Y + 18, l2, C_DIM, 240, 1);
 #endif
@@ -2013,6 +2039,28 @@ void update_note(ui_t *u, canvas_t *cv)
     micro_text(cv, tx, ty, t, C_FOCUS, 250, 1);
 }
 
+#if RADAR_ROUND
+/* an alarm (ui_t.alarm) on the round glass: its look's name shows only with the menu, so the rim lights, a band
+ * round the edge of the glass outside the disc. that is dark on every look, the light map's too: no paper ink */
+static void alarm_rim(const ui_t *u, canvas_t *cv)
+{
+    uint32_t fill, ink;
+    if (!alarm_colours(u, 0, &fill, &ink)) return;
+    /* the band, 5 px, as two spans a row, mirrored: two square roots a row. the whole circle through gfx_arc cost
+     * ~180 sines and cosines in every strip, the C3's soft float (the 2026-11-27 review) */
+    const float ro = GFX_W / 2.0f, ri = ro - 5.0f;
+    for (int y = cv->y0; y < cv->y0 + cv->h; y++) {
+        const float dy = (float)y + 0.5f - (float)SCY, d2 = dy * dy;   // from the middle, at the row's middle
+        if (d2 >= ro * ro) continue;
+        const float xo = gfx_sqrt(ro * ro - d2), xi = d2 < ri * ri ? gfx_sqrt(ri * ri - d2) : 0.0f;
+        const int a = (int)ceilf((float)SCX - xo - 0.5f), b = (int)floorf((float)SCX - xi - 0.5f);   // the left span
+        if (a > b) continue;
+        gfx_hline(cv, a, b, y, fill, 256);
+        gfx_hline(cv, 2 * SCX - 1 - b, 2 * SCX - 1 - a, y, fill, 256);   // the right one, the left's mirror
+    }
+}
+#endif
+
 void main_draw(ui_t *u, canvas_t *cv)
 {
     if (u->cfg.look == LOOK_WEATHER) {                 // the next day on the dial (ui_weather.c), the same glass and panel
@@ -2020,6 +2068,7 @@ void main_draw(ui_t *u, canvas_t *cv)
         alert_chip(u, cv);                             // the round glass's: the others say it in the panel
 #if RADAR_ROUND
         if (menu_up(u)) round_menu(u, cv);
+        alarm_rim(u, cv);
 #endif
         ui_lap(u, cv, 4);
         return;
@@ -2077,6 +2126,7 @@ void main_draw(ui_t *u, canvas_t *cv)
         alert_chip(u, cv);
         update_note(u, cv);
     }
+    alarm_rim(u, cv);
 #else
     demo_card(u, cv);
     corners(u, cv);
@@ -2190,14 +2240,14 @@ void boot_banner(ui_t *u, canvas_t *cv)
 {
     uint32_t t = u->now - u->boot;
     const int cx = panel_shown(u) ? SCX : GFX_W / 2;   // beside the panel (the radar's, or the map's slid in), or the screen's middle
-    if (t < 1800u) {
+    if (!u->started && t < 1800u) {                   // not again when the clock comes round, 49.7 days on
         float f = (float)t / 1800.0f;
         gfx_ring(cv, (float)cx, SCY, 8.0f + SR * f, 2.0f, C_FOCUS, (int)(230 * (1.0f - f)));
         int w = micro_width(RADAR_NAME, 2);
         gfx_fill(cv, cx - w / 2 - 4, SCY + 14, w + 8, 18, C_BG0, (int)(200 * (1.0f - f * f)));
         micro_text(cv, cx - w / 2, SCY + 18, RADAR_NAME, C_FOCUS, (int)(255 * (1.0f - f * f)), 2);
     }
-    if (!ui_screen_name || u->now >= UI_SCREEN_PICK_MS || u->view != VIEW_MAIN) return;
+    if (!ui_screen_name || u->started || u->now >= UI_SCREEN_PICK_MS || u->view != VIEW_MAIN) return;
     const int bw = 156, bh = 32, bx = cx - bw / 2, by = SCY + 40;
     if (!gfx_touches(cv, by, by + bh)) return;
     chamfer_box(cv, bx, by, bw, bh, C_BG0, 220, C_FOCUS, 230);
@@ -2229,7 +2279,7 @@ int main_hit(const ui_t *u, int x, int y)
 #if RADAR_HAS_TOUCH
         if (y < (panel ? LOOK_Y + LOOK_H + 2 : ly) && x >= RDOTS_X - 4) return HIT_DOTS;
 #endif
-        if (y < ly && x >= lx - 12 && x < (panel ? PX - 2 : RDOTS_X - 4)) return HIT_LOOK;
+        if (y < ly && x >= lx - 12 && x < (panel ? PX - 2 : RDOTS_X - 4)) return look_hit(u, x);
         if (!panel || x < PX - 2) return HIT_WXPAGE;
         if (y >= BTN_Y - 2) {
             int b = (x - btn_x(0)) / (BTN_W + 3);
@@ -2262,10 +2312,10 @@ int main_hit(const ui_t *u, int x, int y)
 #endif
     if (square_look(u)) {
         if (y < ly && x >= lx + LOOK_W + 2 && x < view_right(u)) return HIT_DOTS;
-        if (y < ly && x >= lx - 10 && x < lx + LOOK_W + 2) return HIT_LOOK;
+        if (y < ly && x >= lx - 10 && x < lx + LOOK_W + 2) return look_hit(u, x);
         if (!panel_shown(u) || x < PX - 2) return HIT_SCOPE;   // the square map: all of it but the panel
     } else if (y < ly && x >= lx - 12 && x < (panel_shown(u) ? PX - 2 : RDOTS_X - 4)) {
-        return HIT_LOOK;
+        return look_hit(u, x);
     }
 #if RADAR_HAS_TOUCH
     if (!square_look(u) && in_box(x, y, GEAR_X(u) - 8, GEAR_Y - 8, GEAR_W + 16, GEAR_W + 16)) return HIT_GEAR;
