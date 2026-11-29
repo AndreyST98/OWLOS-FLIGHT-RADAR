@@ -31,11 +31,11 @@ A page beside the weather's dial, the plane's type in its label, a smooth sweep 
   it had, the colours their order; picking the other order by BOOT or from the site now restarts the
   board. The Guition 5", the 7" CrowPanel and the 4.3" keep the old way for now.
 - The Waveshare 7" dims with the backlight mod an owner described (issue #15): a wire from GPIO 6, the J8
-  connector's sensor pin, to the backlight driver, the driver cut off the panel's DISP line. SET, VIEW,
-  DIMMING, GPIO 6 (or SET `bl_pwm`) puts a 1 kHz PWM there, and BACKLIGHT and NIGHT then dim the screen; the
-  expander still turns it on and off. SET's 10% is 28% on the pin, as the glass is hard to read under a
-  fifth. Off until set, and only on the Waveshare 7 build: without the mod GPIO 6 is a sensor's input. Not
-  run on a board here.
+  connector's sensor pin, to the feedback test point of the backlight driver, nothing taken off. SET, VIEW,
+  DIMMING, GPIO 6 (or SET `bl_pwm`) puts a 5 kHz PWM there, inverted as the mod wants it (no duty is the
+  brightest), and BACKLIGHT and NIGHT then dim the screen; the expander still turns it on and off. SET's 10%
+  is 28% of the light, as the glass is hard to read under a fifth. Off until set, and only on the Waveshare
+  7 build: without the mod GPIO 6 is a sensor's input. Not run on a board here.
 - A build for the 3.2" CYD, ESP32-2432S032 (`esp2432s032`): ESP32, ST7789 320x240 IPS, in its R, C and N
   versions. Experimental: the pins come from the maker's schematics and demos and from the board files in
   rzeldent/platformio-espressif32-sunton, and it has not run on one yet. They are the 3.5" CYD's pins
@@ -71,7 +71,8 @@ A page beside the weather's dial, the plane's type in its label, a smooth sweep 
 - The site's history at the bottom of the page: TOWER is now OWLOS Git Tower, our own project, in a frame,
   reading the site's own history; FORKS takes the place of CODE, the repository's forks on a scope of their
   own, how far each is behind, its own commits and its pull requests. The map of boards opens in a window of
-  its own, and its table colours each board by its chip, its flashes by version and the boards online now.
+  its own, and its table colours each board by its chip, its flashes by version from the newest, the
+  brightest, to the oldest, and the boards online now.
 - A pass over all the code before the beta, and what it found mended:
   - A map tile whose row said a filter PNG has not wrote past the end of the decoder's row. The tile is
     kept, so a broken or made-up one crashed the board at every start. It is now refused like any bad tile,

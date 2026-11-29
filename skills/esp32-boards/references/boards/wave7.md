@@ -40,17 +40,28 @@ BOOT is GPIO 0, a panel data line: no button the firmware can read (`PIN_BUTTON 
 ## Backlight, and the owners' GPIO 6 mod (since the 0.17 beta, built, not run)
 
 Stock, the -7's light only turns on and off: EXIO2 on the CH422G, which is the panel's DISP line too. Asked in issue #15
-(2026-11-24) by an owner who had done the mod. What the community found (Home Assistant forum thread "ESP32-S3 7inch
-Capacitive Touch Display Adjust brightness", openHASP discussion #602) [docs]: the backlight driver (MP3302) is cut off
-the DISP line by removing a resistor and a capacitor (the capacitor because the driver needs PWM, not an analogue level;
-designators not given), and a wire goes from GPIO 6, the J8 connector's sensor pin, to it. EXIO2 stays on (and off at 0,
-which also stops the panel). PWM at 1 kHz: other rates made the coil whine for some. High is lit (no one used inverted).
-Under about a fifth the glass is hard to read. Others wired GPIO 16 (the RS-485 test point) the same way.
+(2026-11-24) by an owner who had done the mod, and there are two mods, wired differently, that dim opposite ways:
+
+- The issue's, the one the firmware follows (the owner's own words and photos in the issue, 2026-11-29) [measured by
+  the owner]: a wire from GPIO 6, the J8 connector's sensor pin, to a test point on the feedback of the AP3032 backlight
+  driver; nothing taken off, no parts added. The easy way: the 3-pin cable from Waveshare's box, its 3V3 and GND wires
+  taken out of the connector, the sensor wire soldered to the test point. EXIO2 is only a static enable, left on: an
+  unmodded board stays at full light. The PWM is inverted, 0% duty the brightest and 100% the darkest; about 5 kHz,
+  as the owner gave it. Waveshare's own boards with dimming do the same, a PWM on the driver's feedback.
+- The community's (Home Assistant forum thread "ESP32-S3 7inch Capacitive Touch Display Adjust brightness", openHASP
+  discussion #602) [docs]: the driver (MP3302 there) cut off the DISP line by removing a resistor and a capacitor, and
+  the wire from GPIO 6 to its enable; 1 kHz, high is lit. The firmware's inverted PWM would dim that one the wrong way
+  round. Others wired GPIO 16 (the RS-485 test point) the same way.
+
+The 0.17 beta's first build (2026-11-29) had the community's mod in mind, high lit at 1 kHz, while the issue's owner
+had already said it was inverted: read the asker's last answer before building on what others did. Under about a
+fifth the glass is hard to read.
 
 In the firmware (`RADAR_BL_GPIO6`, the `wave7` build only): SET, VIEW, DIMMING (`bl_pwm`, NVS key `blpwm`, off until
-set), lcd_wave7.c `disp_bl_pwm`: LEDC timer 0 channel 0, 10 bits, 1 kHz on GPIO 6, the percent mapped to 20 + 0.8 p so
-SET's 10% is 28%; turned off, `ledc_stop` and `gpio_reset_pin`. Off by default because without the mod GPIO 6 is a
-sensor's input on J8, and driving it would fight a sensor there.
+set), lcd_wave7.c `disp_bl_pwm`: LEDC timer 0 channel 0, 10 bits, 5 kHz on GPIO 6, the light 20 + 0.8 p percent so
+SET's 10% is 28%, the duty 100 minus that; the channel starts at that duty, not 0, so turning it on does not flash
+full light. Turned off, `ledc_stop` and `gpio_reset_pin`. Off by default because without the mod GPIO 6 is a sensor's
+input on J8, and driving it would fight a sensor there.
 
 ## board.h
 

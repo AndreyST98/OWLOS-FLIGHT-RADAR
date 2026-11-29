@@ -121,9 +121,9 @@ to start, and it starts where we stopped.
   and run on one there. Its BOOT button
   is a line of the panel, so the firmware does not read it. Its light only turns on and off, unless the
   board has the backlight mod an owner described in issue #15: a wire from GPIO 6 (the J8 connector's
-  sensor pin) to the backlight driver, the driver cut off the panel's DISP line. With the mod, SET, VIEW,
-  DIMMING, GPIO 6 makes BACKLIGHT and NIGHT dim it. Leave it off without the mod: a sensor on J8 would
-  fight it.
+  sensor pin) to the feedback test point of the backlight driver, nothing taken off. With the mod, SET,
+  VIEW, DIMMING, GPIO 6 makes BACKLIGHT and NIGHT dim it. Leave it off without the mod: a sensor on J8
+  would fight it.
 - **7" Waveshare ESP32-S3-Touch-LCD-7B**: the same board with a 1024x600 panel, the layout 15/8 as big,
   the moving layer too. Brought in by Michael Caldwell-Waller, who runs it on one. The writing is 4/5
   of its size for now.
@@ -531,8 +531,9 @@ and a PC preview.
   the line under the heading first, and which boards it had from `fw/versions.json`: a new version draws
   itself. Without `forks.json` FORKS is not offered.
 - The map of boards and its table are a window of their own, "Boards around the world": the table names
-  each board in its chip's colour, as the history's dial does, cuts its flashes by version in the versions'
-  colours, and the boards online now in green.
+  each board in its chip's colour, as the history's dial does, and cuts its flashes by version in one cold
+  white, the newest the brightest: a version is an order, not a kind, so it takes no hue a chip has. The
+  boards online now are in green.
 - `(beta)` on that line makes it a beta, `## 0.16.1 (beta)`. The site keeps it beside the stable, in
   `fw/<version>/<board>/`, and offers it as a choice when flashing, and in a connected board's BOARD tab; the stable stays in `fw/<board>/` and
   is still what the site flashes unless the beta is picked. `version.json` says both: `version` is the

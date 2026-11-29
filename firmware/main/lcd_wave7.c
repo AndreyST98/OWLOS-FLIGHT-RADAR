@@ -104,17 +104,23 @@ void disp_init(void)
 void disp_backlight(int percent) { if (s_ok) rgb_board_light(percent); }
 #elif RADAR_BL_GPIO6
 /* the Waveshare 7: the expander turns the light on and off (EXIO2, the panel's DISP line too), and with an
- * owner's mod (config.h RADAR_BL_GPIO6, issue #15) PWM on GPIO 6 dims it. 1 kHz, as the mod's owners run it:
- * at other rates some heard the driver's coil. high is lit. the lowest fifth is left out, the glass is hard
- * to read under it: SET's 10% is 28% on the pin */
+ * owner's mod (config.h RADAR_BL_GPIO6, issue #15: a wire from GPIO 6 to the feedback test point of the AP3032
+ * backlight driver, nothing taken off, EXIO2 left on) PWM on GPIO 6 dims it. as the mod's owner gave it: about
+ * 5 kHz, and the other way round, 0% duty the brightest and 100% the darkest. the lowest fifth of the light is
+ * left out, the glass is hard to read under it: SET's 10% is 28% of the light */
 #define BL_PIN 6
-#define BL_HZ  1000
+#define BL_HZ  5000
 static int s_bl_pwm, s_bl_pct;                         // 0 till the first disp_backlight: dark, then the ramp, no flash at the start
+
+static uint32_t bl_level(void)                         // the duty for s_bl_pct: the more light, the less duty
+{
+    const int p = s_bl_pct <= 0 ? 0 : 20 + s_bl_pct * 80 / 100;   // light in percent, a fifth at least once on
+    return (uint32_t)(1023 * (100 - p) / 100);         // 10 bits: 1023 the darkest
+}
 
 static void bl_duty(void)
 {
-    const int p = s_bl_pct <= 0 ? 0 : 20 + s_bl_pct * 80 / 100;
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (uint32_t)(1023 * p / 100));
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, bl_level());
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
@@ -126,7 +132,7 @@ void disp_bl_pwm(int on)
         const ledc_timer_config_t t = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
                                         .timer_num = LEDC_TIMER_0, .freq_hz = BL_HZ, .clk_cfg = LEDC_AUTO_CLK };
         const ledc_channel_config_t c = { .gpio_num = BL_PIN, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
-                                          .timer_sel = LEDC_TIMER_0, .duty = 0, .hpoint = 0 };
+                                          .timer_sel = LEDC_TIMER_0, .duty = bl_level(), .hpoint = 0 };   // no flash of full light
         if (ledc_timer_config(&t) != ESP_OK || ledc_channel_config(&c) != ESP_OK) {
             ESP_LOGE(TAG, "no PWM on GPIO %d: the light stays on and off", BL_PIN);
             return;

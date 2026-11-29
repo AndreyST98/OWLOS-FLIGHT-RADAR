@@ -54,10 +54,12 @@ export const STEPS = [
   { from: 50, fill: '#40bce6' },
   { from: 200, fill: '#8aeaff' },
 ];
-/* the boards' chips, as the history's dial colours them (history.js), and the versions in the tower's order of
- * colours, the newest first: one colour one meaning across the page */
+/* the boards' chips, as the history's dial colours them (history.js): the only hues in the table. the versions are
+ * an order, not kinds, so they take no hue of their own, only a brightness of one cold white: the newest the
+ * brightest, the oldest the dimmest, which still reads as text on the table's dark ground (4.8:1) */
 const CHIP_COLOUR = { esp32: '#4fc8ff', c3: '#ffb848', s3: '#7dffa8', c5: '#b48cff', p4: '#ff5fa8' };
-const VERSION_COLOUR = ['#5ce1ff', '#7dffa8', '#ffd25c', '#ff5fa8', '#ff8a5c', '#b48cff', '#4fc8ff', '#c8d6e5'];
+const NEWEST = [242, 247, 255];
+const OLDEST = [111, 129, 151];
 const ONLINE = '#7dffa8';
 export function shade(n) {
   let fill = '';
@@ -84,11 +86,12 @@ function line(s) {
   el.hidden = false;
 }
 
-// the versions seen in the counts, the newest first, each its colour
+// the versions seen in the counts, the newest first, each a step dimmer than the one after it
 const vnum = (v) => String(v).split('.').map((x) => x.padStart(4, '0')).join('.');
 function versionColours(s) {
   const seen = [...new Set((s.boards || []).flatMap((r) => (r.versions || []).map(([v]) => v)))].sort((a, b) => vnum(b).localeCompare(vnum(a)));
-  return new Map(seen.map((v, i) => [v, VERSION_COLOUR[Math.min(i, VERSION_COLOUR.length - 1)]]));
+  const last = Math.max(1, seen.length - 1);
+  return new Map(seen.map((v, i) => [v, `rgb(${NEWEST.map((c, k) => Math.round(c + (OLDEST[k] - c) * i / last)).join(', ')})`]));
 }
 
 /* the boards: the name in its chip's colour, the flashes as a bar cut by version in the versions' colours (their
