@@ -194,13 +194,22 @@ void store_load_light(light_cfg_t *c)
 
 void store_save_light(const light_cfg_t *c) { save_blob("light", c, sizeof *c); }
 
+/* the radar's options: the "scope" blob as 0.16 wrote it, and TYPE as a byte of its own after it. a blob that
+ * grew would read as the defaults on a board flashed back to an older version, and lose them all */
+_Static_assert(SCOPE_OPT_KEPT == 12, "the \"scope\" blob is 12 bytes in every version before: new options go after it");
+
 void store_load_opt(scope_opt_t *o)
 {
-    if (load_blob(NS, "scope", o, sizeof *o) && o->version == SCOPE_OPT_VERSION) return;
-    scope_opt_defaults(o);
+    if (!load_blob(NS, "scope", o, SCOPE_OPT_KEPT) || o->version != SCOPE_OPT_VERSION) scope_opt_defaults(o);
+    uint8_t type = 0;
+    o->type = load_blob(NS, "labeltype", &type, sizeof type) && type <= 1 ? type : 0;
 }
 
-void store_save_opt(const scope_opt_t *o) { save_blob("scope", o, sizeof *o); }
+void store_save_opt(const scope_opt_t *o)
+{
+    save_blob("scope", o, SCOPE_OPT_KEPT);
+    save_blob("labeltype", &o->type, sizeof o->type);
+}
 
 int store_load_help(void)
 {
@@ -248,6 +257,18 @@ void store_save_night(int step)
 {
     uint8_t v = (uint8_t)step;
     save_blob("night", &v, sizeof v);
+}
+
+int store_load_bl_pwm(void)
+{
+    uint8_t v = 0;
+    return load_blob(NS, "blpwm", &v, sizeof v) && v == 1;
+}
+
+void store_save_bl_pwm(int on)
+{
+    uint8_t v = on ? 1 : 0;
+    save_blob("blpwm", &v, sizeof v);
 }
 
 int store_load_alerts(void)

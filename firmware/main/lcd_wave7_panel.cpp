@@ -1,10 +1,11 @@
 /* Copyright (c) 2026 Michael Caldwell-Waller (chipguyhere). MIT License, see LICENSE in the repository root. */
 /*
  * the Waveshare ESP32-S3-Touch-LCD-7 / -7B through chipguyhere's library (components/chipguy_lcd7_7b),
- * as a few C calls for lcd_wave7.c. by chipguyhere
+ * as a few C calls for lcd_wave7.c. by chipguyhere. the 5" CrowPanels through it too since the 0.17
+ * beta (board.h DISP_RGB_LAYER): the library's other board (fork addition), with board.h's panel
  */
 #include "board.h"
-#if DISP_WAVE7
+#if DISP_S3_LAYER
 
 #include "ESP32S3_Touch_LCD_7_7B_Board.h"
 #include "chipguy_ESP32S3_Touch_LCD_7_7B_display.h"
@@ -27,9 +28,43 @@ extern "C" i2c_master_bus_handle_t arduino_shim_i2c_bus(int sda, int scl)
     return i2c_bus_get();
 }
 
+#if DISP_RGB_LAYER
+/* the panel as board.h has it for this board: what lcd_rgb.c starts it with up to 0.16 */
+static const int8_t PANEL_DATA[16] = { LCD_RGB_DATA };   // blue, green, red, lowest bit first
+static ESP32S3_Touch_LCD_7_7B_Board::Other s_other = {
+    RADAR_BOARD, GFX_PW, GFX_PH,
+    LCD_RGB_H_PULSE, LCD_RGB_H_BACK, LCD_RGB_H_FRONT, LCD_RGB_V_PULSE, LCD_RGB_V_BACK, LCD_RGB_V_FRONT,
+    LCD_RGB_HZ,
+#ifdef LCD_RGB_SYNC_IDLE_LOW
+    true,
+#else
+    false,
+#endif
+    PIN_LCD_DE, PIN_LCD_VSYNC, PIN_LCD_HSYNC, PIN_LCD_PCLK,
+    { LCD_RGB_DATA },
+};
+
+// the colour order, before w7_begin: the second one trades the two groups of five, as lcd_rgb.c does
+extern "C" void w7_profile(int p)
+{
+    for (int i = 0; i < 16; i++) {
+        s_other.data[i] = PANEL_DATA[i];
+    }
+    if (p) {
+        for (int i = 0; i < 5; i++) {
+            s_other.data[i] = PANEL_DATA[11 + i];
+            s_other.data[11 + i] = PANEL_DATA[i];
+        }
+    }
+}
+#endif
+
 extern "C" int w7_begin(ESP32S3_Touch_LCD_7_7B::RasterFn overlay, ESP32S3_Touch_LCD_7_7B::RasterFn prepare,
                         ESP32S3_Touch_LCD_7_7B::OverlayWantFn want, ESP32S3_Touch_LCD_7_7B::OverlaySrcFn src)
 {
+#if DISP_RGB_LAYER
+    s_board.setOther(&s_other);                        // no Waveshare expander to look for: the panel above
+#endif
     /* the library's own GDMA fill copies each chunk from the PSRAM; the fill task sleeps till it has
      * landed and then puts the moving layer over it (setOverlay). a CPU copy of every chunk took the
      * whole core at 1024x600 (tried: thousands of late chunks). the DMA reads behind the cache, so
@@ -39,7 +74,7 @@ extern "C" int w7_begin(ESP32S3_Touch_LCD_7_7B::RasterFn overlay, ESP32S3_Touch_
         return 0;
     }
     if (!s_disp.allocateSecondFramebuffer()) ESP_LOGW(TAG, "no second frame: the background is drawn where it shows");
-    s_board.touchReset();                              // the GT911 at 0x5D, before tp_init looks for it
+    s_board.touchReset();                              // the GT911 at 0x5D, before tp_init looks for it (the other board: done already, lcd_rgb.c)
     s_disp.setRangeWriteBack(true);                    // the strips are written back as they are packed: no whole-cache write-back at a flip
     if (overlay) s_disp.setOverlay(overlay, nullptr, prepare, want, src);
     return s_board.model();

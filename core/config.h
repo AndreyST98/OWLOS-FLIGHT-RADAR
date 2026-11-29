@@ -23,6 +23,7 @@
 #define DISPLAY_CROW50_800x480  18   // Elecrow CrowPanel 5.0" plain (DIS07050H), not the Advance: ESP32-S3, RGB bus, GT911, backlight on GPIO 2
 #define DISPLAY_ZLX2_320x240    19   // ZLX-ESP32-2 2.8": ESP32-C5, ST7789, XPT2046 touch on its own pins
 #define DISPLAY_2432S032_320x240 20  // ESP32-2432S032 3.2" CYD: ESP32, ST7789 IPS, the 3.5" CYD's pins and touch
+#define DISPLAY_FNK0104N_480x320 21  // Freenove FNK0104N 3.5": ESP32-S3, ST77922 on QSPI, its own touch (LazyManJoe)
 
 #ifndef RADAR_DISPLAY
 #define RADAR_DISPLAY DISPLAY_ILI9341_320x240
@@ -33,7 +34,8 @@
     RADAR_DISPLAY == DISPLAY_ZLX2_320x240 || RADAR_DISPLAY == DISPLAY_2432S032_320x240
 #define GFX_W 320
 #define GFX_H 240
-#elif RADAR_DISPLAY == DISPLAY_ST7796_480x320 || RADAR_DISPLAY == DISPLAY_ILI9486_480x320
+#elif RADAR_DISPLAY == DISPLAY_ST7796_480x320 || RADAR_DISPLAY == DISPLAY_ILI9486_480x320 || \
+      RADAR_DISPLAY == DISPLAY_FNK0104N_480x320
 #define GFX_W 480
 #define GFX_H 320
 #elif RADAR_DISPLAY == DISPLAY_GC9A01_240x240
@@ -123,8 +125,14 @@
 
 /* the moving layer (chipguyhere): the planes, the sweep and the compass ring are not drawn into
  * the frame in memory but put over it as the panel is fed, every panel frame (firmware/main/
- * lcd_wave7.cpp). the frame in memory holds the rest and is drawn again only as time allows */
-#if RADAR_DISPLAY == DISPLAY_WAVE7_800x480 || RADAR_DISPLAY == DISPLAY_WAVE7B_1024x600 || RADAR_DISPLAY == DISPLAY_JC8012_1280x800
+ * lcd_wave7.cpp). the frame in memory holds the rest and is drawn again only as time allows.
+ * RADAR_RGB_LAYER: the boards on the S3's RGB bus that have it too (the 5" CrowPanels, since the 0.17
+ * beta), given by firmware/CMakeLists.txt. 0 where nothing gives it: the PC preview, the twin */
+#ifndef RADAR_RGB_LAYER
+#define RADAR_RGB_LAYER 0
+#endif
+#if RADAR_DISPLAY == DISPLAY_WAVE7_800x480 || RADAR_DISPLAY == DISPLAY_WAVE7B_1024x600 || RADAR_DISPLAY == DISPLAY_JC8012_1280x800 || \
+    RADAR_RGB_LAYER
 #define RADAR_OVERLAY 1
 #else
 #define RADAR_OVERLAY 0
@@ -150,16 +158,18 @@
                          RADAR_DISPLAY == DISPLAY_GC9A01_240x240 || RADAR_DISPLAY == DISPLAY_ES3C28P_320x240 || \
                          RADAR_DISPLAY == DISPLAY_NMCYDC5_320x240 || RADAR_DISPLAY == DISPLAY_CROWADV28_320x240 || \
                          RADAR_DISPLAY == DISPLAY_ZLX2_320x240 || RADAR_DISPLAY == DISPLAY_2432S032_320x240 || \
+                         RADAR_DISPLAY == DISPLAY_FNK0104N_480x320 || \
                          RADAR_DISPLAY == DISPLAY_4827S043_480x272 || GFX_SCALED)
 
 /* the RPi LCD has no touch: BOOT does what it can there, the site sends the rest */
 #define RADAR_HAS_TOUCH RADAR_TOUCH_CAL
 
 /* the RGB LED: on three pins on the back of the 2.8", the 3.2" and the 3.5" CYD, a WS2812 on one pin on
- * the ES3C28P and the NM-CYD-C5 (firmware/main/board.h has the pins) */
+ * the ES3C28P, the NM-CYD-C5 and the Freenove FNK0104N (firmware/main/board.h has the pins) */
 #define RADAR_HAS_LED (RADAR_DISPLAY == DISPLAY_ILI9341_320x240 || RADAR_DISPLAY == DISPLAY_ST7796_480x320 || \
                        RADAR_DISPLAY == DISPLAY_2432S032_320x240 || \
-                       RADAR_DISPLAY == DISPLAY_ES3C28P_320x240 || RADAR_DISPLAY == DISPLAY_NMCYDC5_320x240)
+                       RADAR_DISPLAY == DISPLAY_ES3C28P_320x240 || RADAR_DISPLAY == DISPLAY_NMCYDC5_320x240 || \
+                       RADAR_DISPLAY == DISPLAY_FNK0104N_480x320)
 /* the CYDs' red is on one of two pins and nothing tells which: the user picks (core/light.h) */
 #define RADAR_LED_RED_PIN (RADAR_DISPLAY == DISPLAY_ILI9341_320x240 || RADAR_DISPLAY == DISPLAY_ST7796_480x320 || \
                            RADAR_DISPLAY == DISPLAY_2432S032_320x240)
@@ -169,13 +179,18 @@
  * the screen's clock line. the pages say what BOOT does only where there is one */
 #define RADAR_HAS_BUTTON (RADAR_DISPLAY != DISPLAY_TAB5_1280x720 && RADAR_DISPLAY != DISPLAY_CROW70_800x480 && \
                           RADAR_DISPLAY != DISPLAY_CROW50_800x480 && \
-                          (!RADAR_OVERLAY || RADAR_OVERLAY_COLS))   // the Waveshare 7/7B: BOOT is GPIO0, a panel data line. the JC8012's is GPIO 35
+                          RADAR_DISPLAY != DISPLAY_WAVE7_800x480 && RADAR_DISPLAY != DISPLAY_WAVE7B_1024x600)   // the Waveshare 7/7B: BOOT is GPIO0, a panel data line
 
 /* the screen's light turns down (SET's BACKLIGHT): a PWM pin, or a driver that dims it. not the RPi LCD
  * (its light is wired to the power), the round board (a bit of its expander), the CrowPanel Advance 5.0
  * (its own chip only turns it on) or e-paper */
 #define RADAR_HAS_DIM (!RADAR_EPAPER && RADAR_DISPLAY != DISPLAY_ILI9486_480x320 && \
                        RADAR_DISPLAY != DISPLAY_GC9A01_240x240 && RADAR_DISPLAY != DISPLAY_CROWADV50_800x480)
+/* the Waveshare 7 turns its light only on and off, through its expander. with an owner's mod (issue #15:
+ * a wire from GPIO 6 to the backlight driver, the driver cut off the expander's DISP line) it dims by PWM
+ * on GPIO 6. off until set on the board (SET, VIEW, DIMMING) or by SET bl_pwm: without the mod GPIO 6 is
+ * the J8 connector's sensor input, and a sensor plugged in there would fight it */
+#define RADAR_BL_GPIO6 (RADAR_DISPLAY == DISPLAY_WAVE7_800x480)
 
 #define RADAR_NAME "OWLOS FLIGHTS"
 
@@ -186,6 +201,8 @@
 #define RADAR_BOARD "3.5\" CYD, ST7796 480x320"
 #elif RADAR_DISPLAY == DISPLAY_2432S032_320x240
 #define RADAR_BOARD "3.2\" CYD, ST7789 320x240"
+#elif RADAR_DISPLAY == DISPLAY_FNK0104N_480x320
+#define RADAR_BOARD "3.5\" Freenove FNK0104N, S3"
 #elif RADAR_DISPLAY == DISPLAY_ILI9486_480x320
 #define RADAR_BOARD "3.5\" RPI LCD, ILI9486 480x320"
 #elif RADAR_DISPLAY == DISPLAY_GC9A01_240x240

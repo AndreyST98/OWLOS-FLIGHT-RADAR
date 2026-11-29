@@ -106,7 +106,16 @@ counted:
 1. `CHANGES.md`: a new `## x.y` section, `(beta)` if it is one.
 2. Build every board the change touches locally; read the warnings count and the sizes. A rebuild of an untouched
    board should keep its size: a change in size is a question. Check the smallest layout's room left.
-3. Flash at least one real board as a regression test, even when the change is for a board you do not have.
+3. Flash at least one real board as a regression test, even when the change is for a board you do not have. Before a
+   version many people will flash, make it a comparison with the stable, on the same board, with the same rig:
+   - the settings round trip: the new version, the stable over it, the new again, without an erase, GET compared field
+     by field each time (the stable lacks only the new version's fields, and they come back);
+   - the same soak on both (the looks and the ranges every 5 s, then the board left alone), read through filters:
+     restarts, the frame rate, the heap's floor, the maps whole or not.
+   [measured, 2026-11-29: 0.17 built clean on 17 boards and passed its own soak, and only the soak beside 0.16 showed
+   that maps asked for while WEATHER was up came with none of their tiles (42 of 42 whole on 0.16, 0 on 0.17): the
+   new weather page held 9 KB more. The fix: a look change asks for an unfinished map again at once, after half a
+   second for the screen to give the weather's tables back, and once more the round after.]
 4. Assemble the site locally and check it: every card, every manifest, every part, the console, the version
    picker, an old board and a beta board against a fake port.
 5. The maintainer reviews, commits and pushes. The agent never does.

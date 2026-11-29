@@ -261,7 +261,7 @@ void paper_frame(ui_t *u)
         const spot_t *sp = &u->spot[i];
         if (sp->vis != 1) continue;
         char alt[16];
-        fmt_alt(u, p, alt, sizeof alt, 1);
+        fmt_label(u, p, alt, sizeof alt);                 // the height, or on the radar with TYPE its type
         int w = font_width(&FONT_PAPER_S, plane_name(p)), wa = font_width(&FONT_PAPER_S, alt);
         w = (w > wa ? w : wa) + 7;
         const int cand[6][2] = { { 10, -LAB_H / 2 }, { -10 - w, -LAB_H / 2 }, { 6, -LAB_H - 6 }, { 6, 6 },
@@ -555,7 +555,7 @@ static void labels(ui_t *u, canvas_t *cv)
         }
         char alt[16];
         if (emergency(p)) snprintf(alt, sizeof alt, "%04u", (unsigned)p->squawk);
-        else fmt_alt(u, p, alt, sizeof alt, 1);
+        else fmt_label(u, p, alt, sizeof alt);
         font_text(cv, &FONT_PAPER_S, b.x + 3, b.y + 1, plane_name(p), fg, 255);
         font_text(cv, &FONT_PAPER_S, b.x + 3, b.y + 12, alt, fg, 255);
     }

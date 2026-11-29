@@ -514,7 +514,17 @@ board libraries as components under firmware/components whose own CMake checks `
 chipguy_jc8012). Copies in board-files.md.
 
 A sdkconfig line that only some boards' code relies on can guard itself: lcd_wave7.c stops the build with an `#error`
-when the build folder's sdkconfig predates `sdkconfig.defaults.wave7`, because such a folder hung on a dark screen.
+when the build folder's sdkconfig predates `sdkconfig.defaults.layer` (until 2026-11-29 part of `.wave7`), because such
+a folder hung on a dark screen.
+
+A vendored board library can serve another maker's board without a fork of its own (2026-11-29, the 5" CrowPanels on
+the Waveshare library): find what in it is the board's (here pins, porches, an I2C expander for the resets and the
+light) and let the app give that from outside, a struct of the panel and a model value that makes the library's board
+calls do nothing, marked "(OWLOS) fork addition". One switch in the top CMakeLists.txt (`RADAR_RGB_LAYER`) picks the
+board.h block, the sdkconfig fragment and the component, so a board goes back to its old driver by one line. Split a
+board's sdkconfig file by what is shared (the layer's memory, `.layer`) and what is that board's alone (flash size,
+partition table, `.wave7`): a board that takes the shared part keeps its own partition table, and an update keeps its
+settings. Prove the split by building the old boards before and after and comparing their generated sdkconfig.
 
 A name clash to know: `touch_init` and `touch_read` clash with something inside ESP-IDF's librtc.a, so the touch functions are `tp_*`
 (measured).

@@ -206,6 +206,7 @@ const plane_t *sel_plane(const ui_t *u);
 int watched(const ui_t *u, const plane_t *p);         /* on the watch list */
 uint32_t alt_colour(const ui_t *u, const plane_t *p);
 void fmt_alt(const ui_t *u, const plane_t *p, char *buf, int sz, int short_form);
+void fmt_label(const ui_t *u, const plane_t *p, char *buf, int sz);   /* the label's second line: height or type */
 void fmt_height(const ui_t *u, int feet, char *buf, int sz);   /* in short: FL350, 4200, or metres */
 void fmt_dist(const ui_t *u, float km, char *buf, int sz);
 void sky_status(const ui_t *u, char *buf, int sz, int *bad);   /* where the planes come from and how fresh (ui_scope.c) */
@@ -269,6 +270,7 @@ void step_wx_page(ui_t *u, int d);                   /* the page after (d 1) or 
 /* the colour dial with the printed dial's column beside it in place of the panel (ui_weather.c wx_hud): the 480x320
  * and the 320x240 screens */
 #define WX_HUD (RADAR_DISPLAY == DISPLAY_ST7796_480x320 || RADAR_DISPLAY == DISPLAY_ILI9486_480x320 || \
+                RADAR_DISPLAY == DISPLAY_FNK0104N_480x320 || \
                 RADAR_DISPLAY == DISPLAY_ILI9341_320x240 || RADAR_DISPLAY == DISPLAY_ES3C28P_320x240 || \
                 RADAR_DISPLAY == DISPLAY_NMCYDC5_320x240 || RADAR_DISPLAY == DISPLAY_CROWADV28_320x240 || \
                 RADAR_DISPLAY == DISPLAY_2432S032_320x240)

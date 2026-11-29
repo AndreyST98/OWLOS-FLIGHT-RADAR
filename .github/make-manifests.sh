@@ -18,6 +18,7 @@ for dir in "$FW"/*/; do
     es3c28p) name='2.8" LCDWIKI ES3C28P (ESP32-S3, ILI9341V)'; family='ESP32-S3' ;;
     nmcydc5) name='2.8" NM-CYD-C5 (ESP32-C5, ST7789)';          family='ESP32-C5' ;;
     zlx2)    name='2.8" ZLX-ESP32-2 (ESP32-C5, ST7789, experimental)'; family='ESP32-C5' ;;
+    fnk0104n) name='3.5" Freenove FNK0104N (ESP32-S3, ST77922 480x320, experimental)'; family='ESP32-S3' ;;
     crowadv28) name='2.8" Elecrow CrowPanel Advance (ESP32-S3, ST7789)'; family='ESP32-S3' ;;
     crowadv50) name='5" Elecrow CrowPanel Advance (ESP32-S3, 800x480, experimental)'; family='ESP32-S3' ;;
     jc8048w550) name='5" Guition JC8048W550 (ESP32-S3, 800x480, experimental)'; family='ESP32-S3' ;;

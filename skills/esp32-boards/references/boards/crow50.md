@@ -71,9 +71,18 @@ BOOT is GPIO 0, the panel's clock: no button the firmware can read (`PIN_BUTTON 
 #define PIN_BUTTON    (-1)
 ```
 
+## Since the 0.17 beta: the moving layer (2026-11-29, built, not run)
+
+As the Advance 5.0 ([crowadv50](crowadv50.md), which has the whole story): chipguyhere's library feeds this panel as
+its "other board", with the pins, the 10 MHz clock and the sync idle level above, and the moving layer goes over it.
+The backlight on GPIO 2 stays lcd_rgb.c's (`rgb_board_light`). At 10 MHz and these porches the panel runs at about
+24 Hz, so the sweep turns about 24 times a second, and the fill has more time a row than on the Waveshare boards.
+`firmware/CMakeLists.txt` `RADAR_RGB_LAYER` puts it back on lcd_rgb.c.
+
 ## sdkconfig and partitions
 
-`sdkconfig.defaults` + `.esp32s3` + `.s3lcd` + `.s3rgb`: 4 MB, `partitions.csv`. App 1,261,680 bytes (built).
+`sdkconfig.defaults` + `.esp32s3` + `.s3lcd` + `.s3rgb`: 4 MB, `partitions.csv`. App 1,261,680 bytes (built). Since the
+0.17 beta also `.layer` (the moving layer's memory settings).
 
 ## How it came in
 

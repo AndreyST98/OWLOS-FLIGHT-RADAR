@@ -24,6 +24,8 @@ const BOARDS = {
   st7796: { name: '3.5" CYD', spec: 'ESP32, 480x320, touch', chip: 'esp32', w: 480, h: 320, inch: 3.5, touch: 'resistive or capacitive', twin: 'Twin2', shot: 'st7796/02-live.png', yellow: true },
   esp2432s032: { name: '3.2" CYD', spec: 'ESP32-2432S032, 320x240 IPS, touch, experimental', chip: 'esp32', w: 320, h: 240, inch: 3.2, touch: 'resistive or capacitive', twin: 'Twin1', shot: '02-live.png', yellow: true, screens: 'two' },
   ili9486: { name: '3.5" RPi LCD', spec: 'on OWLOSAirQuality, no touch', chip: 'esp32', w: 480, h: 320, inch: 3.5, touch: 'none', twin: 'Twin2', shot: 'ili9486/03-picked-heavy.png' },
+  // LazyManJoe's (pull request #17): the ST77922 on QSPI, its own touch. USB-C is the S3's own USB
+  fnk0104n: { name: '3.5" Freenove FNK0104N', spec: 'ESP32-S3, 480x320 IPS, capacitive touch, experimental', chip: 's3', w: 480, h: 320, inch: 3.5, touch: 'capacitive', twin: 'Twin2', shot: 'st7796/02-live.png' },
   gc9a01: { name: '1.28" round', spec: 'Elecrow CrowPanel, ESP32-C3', chip: 'c3', w: 240, h: 240, inch: 1.28, touch: 'capacitive', round: true, twin: 'Twin4', shot: 'gc9a01/03-picked-heavy.png' },
   nmcydc5: { name: '2.8" NM-CYD-C5', spec: 'ESP32-C5, 320x240, resistive touch', chip: 'c5', w: 320, h: 240, inch: 2.8, touch: 'resistive', twin: 'Twin1', shot: '02-live.png', screens: 'two' },
   zlx2: { name: '2.8" ZLX-ESP32-2', spec: 'ESP32-C5, 320x240, resistive touch, experimental', chip: 'c5', w: 320, h: 240, inch: 2.8, touch: 'resistive', twin: 'Twin1', shot: '02-live.png', screens: 'two' },
@@ -50,7 +52,7 @@ const WX_PAGES = ['dial', 'pressure', 'temperature'];  // the WEATHER look's pag
 const WX_EVERY_MS = 30 * 60 * 1000;                    // a screen's forecast asked again, as often as the board asks
 const WX_RETRY_MS = 60 * 1000;                         // and after an answer that did not come
 const RANGES = [2, 5, 10, 25, 50, 100, 250];
-const SWITCHES = { vectors: 'Vectors', clock: 'UTC clock', block: 'Data block', conflict: 'Conflict' };
+const SWITCHES = { vectors: 'Vectors', clock: 'UTC clock', block: 'Data block', conflict: 'Conflict', type: 'Type, not height' };   // type: 0.17 on, issue #12
 const BACKLIGHTS = [100, 50, 25, 10];                  // the board's BACKLIGHT steps, % as core/ui.h has them
 const ALERTS = ['storm', 'pressure', 'air', 'radiation'];   // the board's weather warnings: bit k is WXA_* k (core/weather.h)
 const NAMES = ['soft', 'thin', 'bold'];                // the map's names on the dark looks, core/ui.h NAMES_*, in its order
@@ -123,7 +125,7 @@ class Screen {
     this.canvas.className = 'screen';
     this.canvas.setAttribute('aria-label', "the radar's screen");
     this.finger = { down: 0, pressed: 0, x: 0, y: 0 };
-    this.opts = { vectors: 0, beam_step: 0, clock: 0, block: 0, autopilot: 0, lost: 0, conflict: 0, fl_lo: 0, fl_hi: 0 };
+    this.opts = { vectors: 0, beam_step: 0, clock: 0, block: 0, autopilot: 0, lost: 0, conflict: 0, fl_lo: 0, fl_hi: 0, type: 0 };
     this.m = null;
     this.drawn = false;
     this.last = 0;
@@ -196,7 +198,7 @@ class Screen {
 
   setOpts() {
     const o = this.opts;
-    this.m._twin_opt(o.vectors, o.beam_step, o.clock, o.block, o.autopilot, o.lost, o.conflict, o.fl_lo, o.fl_hi);
+    this.m._twin_opt(o.vectors, o.beam_step, o.clock, o.block, o.autopilot, o.lost, o.conflict, o.fl_lo, o.fl_hi, o.type);
   }
 
   /* one setting by its console word. false: no such thing */
@@ -207,7 +209,7 @@ class Screen {
       this.apply({ look: LOOKS.indexOf(value) });
     } else if (name === 'range' && Number(value) >= 2 && Number(value) <= 250) {
       this.apply({ range: Number(value) });
-    } else if (name in SWITCHES && ['on', 'off'].includes(value)) {
+    } else if (name in SWITCHES && this.opts[name] !== undefined && ['on', 'off'].includes(value)) {   // undefined: the board has no such switch
       this.opts[name] = value === 'on' ? 1 : 0;
       this.setOpts();
     } else if (name === 'names' && NAMES.includes(value) && this.m._twin_names) {
@@ -233,7 +235,7 @@ class Screen {
     // a board before 0.16 (no alerts) has three looks. one flashed back from a beta can keep WEATHER's 3, which it draws as MAP
     const look = c.alerts === undefined && c.look >= LOOKS.indexOf('weather') ? LOOKS.indexOf('map') : c.look;
     this.apply({ range: c.range, up: c.up, theme: c.theme, look, map: c.map, ground: c.ground, dist_unit: c.dist_unit, alt_unit: c.alt_unit, labels: c.labels });
-    Object.assign(this.opts, { vectors: c.vectors, beam_step: c.beam_step, clock: c.clock, block: c.block, autopilot: c.autopilot, lost: c.lost, conflict: c.conflict, fl_lo: c.fl_lo, fl_hi: c.fl_hi });
+    Object.assign(this.opts, { vectors: c.vectors, beam_step: c.beam_step, clock: c.clock, block: c.block, autopilot: c.autopilot, lost: c.lost, conflict: c.conflict, fl_lo: c.fl_lo, fl_hi: c.fl_hi, type: c.type });   // type: undefined on a board before 0.17, which has none
     this.setOpts();
     if (c.bare !== undefined) {                        // the radar without its panel: a board before 0.13 does not say
       this.m._twin_bare(c.bare);
@@ -778,7 +780,7 @@ const FILES = {
       ...Object.keys(TURNS).filter((k) => u.cfg?.[k] !== undefined).map((k) => `${k}=${u.cfg[k] || 'off'}`),
       ...(u.cfg?.led_screen !== undefined ? [`led_screen=${u.cfg.led_screen ? 'on' : 'off'}`] : []),
       ...Object.entries(UNITS).filter(([, n]) => u.cfg?.[n.key] !== undefined).map(([name, n]) => `${name}=${n.words[u.cfg[n.key]] ?? 'auto'}`),
-      ...Object.keys(SWITCHES).map((k) => `${k}=${u.screen.opts[k] ? 'on' : 'off'}`)];
+      ...Object.keys(SWITCHES).filter((k) => u.screen.opts[k] !== undefined).map((k) => `${k}=${u.screen.opts[k] ? 'on' : 'off'}`)];
   },
   wifi: (u) => (u.nets?.length ? [...u.nets, '(passwords go in, never out)'] : ['no network set']),
   log: (u) => logLines(u),
@@ -1613,7 +1615,7 @@ function panePart(u, tab) {
       <div class="field"><span>Colours</span><div class="chips">${THEMES.map((t, i) => `<button class="chip" data-set="theme=${t}" aria-pressed="${c.theme === i}">${t.toUpperCase()}</button>`).join('')}</div></div>
       ${!u || u.cfg?.names !== undefined ? `<div class="field"><span>Names on the dark maps</span><div class="chips">${NAMES.map((n, i) => `<button class="chip" data-set="names=${n}" aria-pressed="${c.names === i}">${n.toUpperCase()}</button>`).join('')}</div></div>` : ''}
       <label>Range: <b class="rangeword">${Math.round(c.range)}</b> km<input type="range" class="range" min="0" max="${RANGES.length - 1}" value="${range}"></label>
-      <div class="field"><span>On the radar</span><div class="chips">${Object.entries(SWITCHES).map(([k, v]) => `<button class="chip" data-set="${k}=${s.opts[k] ? 'off' : 'on'}" aria-pressed="${!!s.opts[k]}">${v.toUpperCase()}</button>`).join('')}</div></div>
+      <div class="field"><span>On the radar</span><div class="chips">${Object.entries(SWITCHES).filter(([k]) => s.opts[k] !== undefined).map(([k, v]) => `<button class="chip" data-set="${k}=${s.opts[k] ? 'off' : 'on'}" aria-pressed="${!!s.opts[k]}">${v.toUpperCase()}</button>`).join('')}</div></div>
       ${u ? `<div class="field"><span>The board's screen</span><div class="chips"><button class="chip" data-set="flip=${u.cfg?.flip ? 'off' : 'on'}" aria-pressed="${!!u.cfg?.flip}">UPSIDE DOWN</button>${u.cfg?.led_screen !== undefined ? `<button class="chip" data-set="led_screen=${u.cfg.led_screen ? 'off' : 'on'}" aria-pressed="${!!u.cfg.led_screen}">LED ALERTS ON SCREEN</button>` : ''}</div></div>` : ''}
       ${u?.cfg?.backlight !== undefined ? `<div class="field"><span>Backlight</span><div class="chips">${BACKLIGHTS.map((p, i) => `<button class="chip" data-set="backlight=${p}" aria-pressed="${u.cfg.backlight === i}">${p}%</button>`).join('')}</div></div>` : ''}
       ${u?.cfg?.night !== undefined ? `<div class="field"><span>At night, from dusk till dawn at home</span><div class="chips">${BACKLIGHTS.map((p, i) => `<button class="chip" data-set="night=${i ? p : 'off'}" aria-pressed="${u.cfg.night === i}">${i ? `${p}%` : 'OFF'}</button>`).join('')}</div></div>` : ''}

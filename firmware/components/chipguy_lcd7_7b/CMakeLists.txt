@@ -1,11 +1,13 @@
 # chipguyhere's Waveshare ESP32-S3-Touch-LCD-7 / -7B board and display libraries
 # (chipguy_Waveshare-ESP32-S3-Touch-LCD-7-7B_board and _display, 0.1.0), vendored, with the
 # Arduino calls they make supplied by shim/. Compiled only for the Waveshare 7/7B (core/config.h 15,
-# 16): for every other board the component is there but empty. the requirements are listed either
-# way, ESP-IDF works them out before it knows which board this is
+# 16) and the boards the top CMakeLists.txt gives the moving layer (RADAR_RGB_LAYER, the 5"
+# CrowPanels: their panel through the library's "other board", fork addition): for every other board
+# the component is there but empty. the requirements are listed either way, ESP-IDF works them out
+# before it knows which board this is
 set(SRCS "")
 set(INCS "")
-if(RADAR_DISPLAY EQUAL 15 OR RADAR_DISPLAY EQUAL 16)
+if(RADAR_DISPLAY EQUAL 15 OR RADAR_DISPLAY EQUAL 16 OR RADAR_RGB_LAYER)
     set(SRCS "ESP32S3_Touch_LCD_7_7B_Board.cpp" "chipguy_ThreadsafeWire.cpp"
              "chipguy_ESP32S3_Touch_LCD_7_7B_display.cpp" "shim/arduino_shim.cpp")
     set(INCS "." "shim")

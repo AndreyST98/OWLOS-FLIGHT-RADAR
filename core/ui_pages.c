@@ -79,8 +79,12 @@ void list_draw(ui_t *u, canvas_t *cv)
  * BACK the last --- */
 
 enum { S_RANGE, S_GROUND, S_WATCH, S_DIST, S_ALT, S_TEMP, S_PRES, S_WIND, S_RAIN,   /* the weather's units in WXU_* order */
-       S_UP, S_FLIP, S_BACKLIGHT, S_NIGHT, S_LABELS, S_THEME, S_LOOK, S_TURN_WX, S_TURN_LOOK, S_MAP, S_NAMES,
-       S_FL_LO, S_FL_HI, S_BLOCK, S_AUTOPILOT, S_VECTORS, S_BEAM, S_CLOCK, S_LOST, S_CONFLICT,
+       S_UP, S_FLIP, S_BACKLIGHT, S_NIGHT,
+#if RADAR_BL_GPIO6
+       S_DIMMING,                                     /* the Waveshare 7's backlight mod (config.h) */
+#endif
+       S_LABELS, S_THEME, S_LOOK, S_TURN_WX, S_TURN_LOOK, S_MAP, S_NAMES,
+       S_FL_LO, S_FL_HI, S_TYPE, S_BLOCK, S_AUTOPILOT, S_VECTORS, S_BEAM, S_CLOCK, S_LOST, S_CONFLICT,
        S_SOURCE, S_SERVER, S_HOME, S_WIFI, S_HELP,
        S_WX_STORM, S_WX_PRESSURE, S_WX_AIR, S_WX_RADIATION,   /* in the order of WXA_* (weather.h) */
 #if UI_EVENTS
@@ -121,6 +125,9 @@ static const struct { const char *label, *desc; int kind, tab; } ROWS[S_ROWS] = 
     /* the screen's light: only where it turns down, and the site's radar has none */
     { "BACKLIGHT",   "how bright the screen is",     K_BTN, RADAR_HAS_DIM && !RADAR_WEB ? T_VIEW : -1 },
     { "NIGHT",       "dimmer from dusk till dawn",   K_BTN, RADAR_HAS_DIM && !RADAR_WEB ? T_VIEW : -1 },
+#if RADAR_BL_GPIO6
+    { "DIMMING",     "needs the GPIO 6 backlight mod", K_BTN, T_VIEW },   /* issue #15: on/off till set */
+#endif
     { "LABELS",      "names beside the planes",      K_BTN, T_VIEW },
     { "COLOURS",     "five colour themes",           K_BTN, T_VIEW },
     { "LOOK",        "radar, two maps, the weather", K_BTN, T_VIEW },
@@ -132,6 +139,7 @@ static const struct { const char *label, *desc; int kind, tab; } ROWS[S_ROWS] = 
     { "MAP NAMES",   "town names on the dark maps",  K_BTN, T_VIEW },   /* ui.h NAMES_* */
     { "LOWEST",      "planes under this are hidden", K_NUM, T_RADAR },
     { "HIGHEST",     "planes over this are hidden",  K_NUM, T_RADAR },
+    { "TYPE",        "labels: the type, not the height", K_BTN, T_RADAR },   /* issue #12 */
     { "DATA BLOCK",  "labels: climbing and speed",   K_BTN, T_RADAR },
     { "AUTOPILOT",   "labels: the height it is set to", K_BTN, T_RADAR },
     { "VECTORS",     "a line ahead of each plane",   K_BTN, T_RADAR },
@@ -245,6 +253,9 @@ static void value_text(const ui_t *u, int i, char *b, int sz)
         if (u->night) snprintf(b, (size_t)sz, "%d%%", ui_backlight_pct(u->night));
         else snprintf(b, (size_t)sz, "OFF");
         break;
+#if RADAR_BL_GPIO6
+    case S_DIMMING: snprintf(b, (size_t)sz, u->bl_pwm ? "GPIO 6" : "OFF"); break;
+#endif
     case S_LABELS: snprintf(b, (size_t)sz, c->labels ? "PICKED" : "ALL"); break;
     case S_THEME:  snprintf(b, (size_t)sz, "%s", UI_THEME[u->theme].name); break;
     case S_LOOK:   snprintf(b, (size_t)sz, "%s", LOOK_NAME[c->look < LOOKS ? c->look : 0]); break;
@@ -266,6 +277,7 @@ static void value_text(const ui_t *u, int i, char *b, int sz)
         else snprintf(b, (size_t)sz, "ALL");
         break;
     }
+    case S_TYPE:      snprintf(b, (size_t)sz, u->opt.type ? "ON" : "OFF"); break;
     case S_BLOCK:     snprintf(b, (size_t)sz, u->opt.block ? "ON" : "OFF"); break;
     case S_AUTOPILOT: snprintf(b, (size_t)sz, u->opt.autopilot ? "ON" : "OFF"); break;
     case S_VECTORS:   snprintf(b, (size_t)sz, u->opt.vectors ? "ON" : "OFF"); break;
@@ -461,6 +473,13 @@ void setup_act(ui_t *u, int hit, int longp, ui_cmd_t *cmd)
         u->night = (uint8_t)((u->night + 1) % UI_BACKLIGHTS);
         cmd->night = 1;
         return;
+#if RADAR_BL_GPIO6
+    case S_DIMMING:                                    // the mod's PWM on GPIO 6, or the expander's on and off alone
+        u->bl_pwm ^= 1;
+        cmd->bl_pwm = 1;
+        toast(u, u->bl_pwm ? "DIMMING ON GPIO 6" : "DIMMING OFF");
+        return;
+#endif
     case S_LABELS: c->labels ^= 1; break;
     case S_THEME:
         c->theme = (uint8_t)((u->theme + 1) % UI_THEMES);
@@ -488,6 +507,7 @@ void setup_act(ui_t *u, int hit, int longp, ui_cmd_t *cmd)
         if (u->opt.fl_hi && u->opt.fl_lo > u->opt.fl_hi) u->opt.fl_hi = u->opt.fl_lo;
         cmd->opt = 1;
         return;
+    case S_TYPE:      u->opt.type ^= 1; cmd->opt = 1; return;
     case S_BLOCK:     u->opt.block ^= 1; cmd->opt = 1; return;
     case S_AUTOPILOT: u->opt.autopilot ^= 1; cmd->opt = 1; return;
     case S_VECTORS:   u->opt.vectors ^= 1; cmd->opt = 1; return;

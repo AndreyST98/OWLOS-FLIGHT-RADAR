@@ -244,6 +244,9 @@ int main(int argc, char **argv)
     ui.net.utc = 14 * 3600 + 32 * 60;
     shot("42-radar-options");
     ui.opt.vectors = ui.opt.beam_step = ui.opt.clock = ui.opt.block = ui.opt.autopilot = 0;
+    ui.opt.type = 1;                                 // TYPE: the labels say B738 where they said the height (issue #12)
+    shot("46-radar-type");
+    ui.opt.type = 0;
     pick("OWL77H");
     shot("03-picked-heavy");
     pick("OWL205");

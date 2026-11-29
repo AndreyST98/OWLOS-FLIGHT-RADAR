@@ -89,7 +89,7 @@ void console_start(console_line_fn fn)
         return;
     }
     uart_vfs_dev_use_driver(UART_NUM_0);
-#if DISP_JC8012 || DISP_WAVE7
+#if DISP_JC8012 || DISP_S3_LAYER
     /* (chipguyhere) its stack in the PSRAM: no deadline, and with XIP from PSRAM nothing runs with the cache off */
     if (xTaskCreateWithCaps(uart_task, "console", 4096, NULL, 3, NULL, MALLOC_CAP_SPIRAM) != pdPASS)
 #endif

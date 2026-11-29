@@ -162,6 +162,14 @@ void fmt_alt(const ui_t *u, const plane_t *p, char *buf, int sz, int short_form)
     else snprintf(buf, (size_t)sz, "%d FT", (int)p->alt);
 }
 
+/* a label's second line: the height in short, or on the radar with SET's TYPE the plane's type. a plane
+ * that has not said its type keeps its height there: its colour says the height either way */
+void fmt_label(const ui_t *u, const plane_t *p, char *buf, int sz)
+{
+    if (u->opt.type && u->cfg.look == LOOK_RADAR && p->type[0]) { snprintf(buf, (size_t)sz, "%s", p->type); return; }
+    fmt_alt(u, p, buf, sz, 1);
+}
+
 void fmt_dist(const ui_t *u, float km, char *buf, int sz)
 {
     static const float K[3] = { 1.0f, 1.0f / 1.852f, 1.0f / 1.609344f };

@@ -527,13 +527,13 @@ static void grid_frame(ui_t *u);
 static int clip_circle(float cx, float *ax, float *ay, float *bx, float *by, float r);
 static int plane_lost(const ui_t *u, const plane_t *p);
 
-/* a label's second line: the height, and what the radar's options add to it, the way a real data
- * block goes: FL280, up or down, >350 where the autopilot is taking it, 45 for 450 knots.
- * cv NULL: only how wide it comes out */
+/* a label's second line: the height (with TYPE the plane's type), and what the radar's options add to
+ * it, the way a real data block goes: FL280, up or down, >350 where the autopilot is taking it, 45 for
+ * 450 knots. cv NULL: only how wide it comes out */
 static int data_line(const ui_t *u, canvas_t *cv, int x, int y, const plane_t *p, uint32_t col)
 {
     char t[12], s[16];
-    fmt_alt(u, p, t, sizeof t, 1);
+    fmt_label(u, p, t, sizeof t);
     if (cv) micro_text(cv, x, y, t, C_DIM, 230, 1);
     int w = micro_width(t, 1);
     if (u->cfg.look != LOOK_RADAR || p->ground) return w;

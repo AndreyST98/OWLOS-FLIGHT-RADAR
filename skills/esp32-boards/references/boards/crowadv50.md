@@ -87,6 +87,30 @@ driven. A buzzer, an RTC at 0x51 on 15 and 16, a wireless socket: not driven.
 18): 4 MB, `partitions.csv`, PSRAM at 80 MHz, code run from PSRAM, TLS and WiFi buffers in PSRAM. App 1,257,408 bytes
 (built). Elecrow's IDF example runs PSRAM at 80 MHz; the repository also carries an Arduino build at 120.
 
+## Since the 0.17 beta: the moving layer (2026-11-29, built, not run)
+
+An owner of a 5" board reported the sweep "noticeably jerkier than on the 2.8in screen, even when the area selected
+has no air traffic", and asked if the processor was maxed out. It was the drawing: the board drew all 800x480 pixels
+again for every frame (five times the 2.8"'s), both cores already on it, a few frames a second, and the sweep jumps
+by where it is at each frame (its angle comes from the clock, 6 s a turn). No setting changes that.
+
+- The fix is the Waveshare 7's: chipguyhere's library feeds the panel and the moving layer (main/ovl.c) goes over
+  it, the sweep worked out row by row as the panel is fed. The same chip, glass and layout as the -7 (ST7262 at
+  800x480, 534x320 at 3/2), so the library needed only the board's part given from outside: a fork addition in
+  `ESP32S3_Touch_LCD_7_7B_Board`, `MODEL_OTHER` with `setOther(&Other)` (size, clocks, sync idle level, pins), after
+  which `begin()` touches no I2C or pin and `lcdReset`, `lcdBacklight`, `touchReset` do nothing. The board's own
+  chip (backlight, the touch's waking) stays lcd_rgb.c's code, as `rgb_board_start` / `rgb_board_light`.
+- Switched by one line in firmware/CMakeLists.txt (`RADAR_RGB_LAYER`, boards 10 and 18): it picks board.h's
+  `DISP_RGB_LAYER` block (`DISP_STRIP 4`, no `DISP_HELPER`), `sdkconfig.defaults.layer` (the Waveshare builds'
+  memory settings, split out of `.wave7`, which keeps only its 8 MB flash and core dump) and compiles the library.
+  `DISP_S3_LAYER` is either library board. The partition table stays `partitions.csv`, so an update from 0.16 keeps
+  the settings.
+- Kept as they were: the touch's stored five-cross alignment (the Waveshare's glass-scale shortcut is not used here),
+  BOOT, the RGB/BGR order. The library cannot start its panel twice, so a new colour order (BOOT, SET `screen`) is
+  saved first and the board restarts into it; `early_task` gives the stored order before `disp_init`.
+- What the log says at start: the library's "Display: 5" CrowPanel Advance, S3, 800x480", then "the moving layer on
+  this board is experimental (0.17 beta)", and every 10 s the panel's Hz, late rows and the layer's ms (FORK-NOTES.md).
+
 ## Measured (the asker's V1.3)
 
 - 2026-11-05: picture and touch work. 3 fps and 280 ms a frame on the radar (disc 151, panel 39, packing into the

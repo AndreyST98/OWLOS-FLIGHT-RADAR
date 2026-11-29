@@ -229,6 +229,12 @@ on the site; none of the built ones here has been run on that board yet unless i
   the PSRAM.
 - To learn from the asker: does the list of networks come now, does it join, are the colours right, does
   the picture shake while the map loads.
+- 2026-11-29: an owner runs 0.16 on an IDEAQUX 5" ESP32 Display 800x480, which they say is the same as
+  the Elecrow; which build they flashed is not known yet. They found the sweep much jerkier than on the
+  2.8", even with no planes. The cause is the whole 800x480 picture drawn again for every frame. The
+  0.17 beta gives both 5" CrowPanel builds the moving layer of the Waveshare 7" boards (firmware/
+  CMakeLists.txt RADAR_RGB_LAYER), experimental. To learn: which build, does the picture come up, how
+  smooth, the 10 s log's panel Hz and late rows.
 
 ## M5Stack Tab5: built 2026-11-08, experimental, runs on its author's
 
@@ -308,6 +314,17 @@ on the site; none of the built ones here has been run on that board yet unless i
   board) and keeps RGB first.
 - To learn from a tester: colours (RGB or BGR, inversion), which landscape is upright, C or R, whether
   40 MHz is clean.
+
+## Freenove FNK0104N 3.5": asked 2026-11-26 (issue #16), written by the asker, in the 0.17 beta as `fnk0104n`
+
+- Asked in issue #16 with Freenove's page; the asker offered to test. ESP32-S3R8, ST77922 320x480 on
+  QSPI, the screen chip's own touch, a WS2812, USB-C on the S3's own USB.
+- 2026-11-29: the asker wrote it themselves and opened pull request #17 against main with a photo of it
+  running: picture, colours and touch right at 40 MHz. Its number 20 is the 3.2" CYD's on the 0.17 branch,
+  so it went into 0.17 as 21, the code as written, with the site's registration added.
+- 2026-11-29 the asker agreed in the pull request ("by all means include the code as you see fit") and
+  asked to be named LazyManJoe. To learn: does the site's beta build behave as their own did; 80 MHz, as
+  Freenove run it.
 
 ## Others on sale, nobody asked yet
 

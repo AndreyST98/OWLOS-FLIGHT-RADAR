@@ -65,7 +65,24 @@ public:
         MODEL_UNKNOWN = 0,     // begin() not called yet, or no expander answered
         MODEL_7       = 0x07,  // ESP32-S3-Touch-LCD-7:  800x480, CH422G expander
         MODEL_7B      = 0x7B,  // ESP32-S3-Touch-LCD-7B: 1024x600, IO-extension MCU
+        MODEL_OTHER   = 0xFF,  // (OWLOS) fork addition: another maker's S3 board, its panel given by setOther()
     };
+
+    // (OWLOS) fork addition: another maker's S3 board with an RGB panel (the 5" CrowPanels). Its panel's size,
+    // clocks and pins come from here, and the app brings the board up itself (its backlight, the panel's and the
+    // touch's resets): begin() then touches no I2C and no pin, and lcdReset(), lcdBacklight() and touchReset()
+    // do nothing. Given before begin(); the struct must outlive the board.
+    struct Other {
+        const char *name;
+        uint16_t width, height;
+        uint16_t hpw, hbp, hfp, vpw, vbp, vfp;   // the clocks round a row and a frame
+        uint32_t pclk_hz;
+        bool     sync_idle_low;                 // HSYNC and VSYNC idle low
+        int8_t   de, vsync, hsync, pclk;
+        int8_t   data[16];                      // B0..B4, G0..G5, R0..R4
+    };
+    void setOther(const Other *o) { _other = o; }
+    const Other *other() const { return _model == MODEL_OTHER ? _other : nullptr; }
 
     // Shared I2C bus pins (both boards).
     static constexpr int SDA_PIN = 8;
@@ -127,11 +144,12 @@ public:
     bool is7B() const { return _model == MODEL_7B; }
     const char* modelName() const {
         return _model == MODEL_7B ? "ESP32-S3-Touch-LCD-7B"
-             : _model == MODEL_7  ? "ESP32-S3-Touch-LCD-7" : "unknown";
+             : _model == MODEL_7  ? "ESP32-S3-Touch-LCD-7"
+             : _model == MODEL_OTHER ? _other->name : "unknown";
     }
     // The panel's native resolution (0 until begin() has identified the board).
-    uint16_t panelWidth() const  { return _model == MODEL_7B ? 1024 : _model == MODEL_7 ? 800 : 0; }
-    uint16_t panelHeight() const { return _model == MODEL_7B ? 600  : _model == MODEL_7 ? 480 : 0; }
+    uint16_t panelWidth() const  { return _model == MODEL_7B ? 1024 : _model == MODEL_7 ? 800 : _model == MODEL_OTHER ? _other->width : 0; }
+    uint16_t panelHeight() const { return _model == MODEL_7B ? 600  : _model == MODEL_7 ? 480 : _model == MODEL_OTHER ? _other->height : 0; }
 
     // The shared, mutex-protected I2C bus.  Use it directly for any other I2C
     // peripheral on the board: every transaction locks itself, so a Guard is
@@ -216,6 +234,7 @@ private:
     uint8_t _outShadow;    // shadow of the output latches
     uint8_t _modeShadow;   // 7B: shadow of the mode register
     bool _begun;
+    const Other *_other = nullptr;   // (OWLOS) fork addition: setOther()
     bool _rs485GuardWanted = LCD7_7B_RS485_GUARD;
     bool _rs485GuardOn = false;
 };

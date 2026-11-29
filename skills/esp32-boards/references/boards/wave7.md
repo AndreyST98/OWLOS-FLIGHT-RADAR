@@ -37,6 +37,21 @@ lcd_wave7.c does it before `tp_init`. ../../../esp32-lcd-touch/references/touch/
 
 BOOT is GPIO 0, a panel data line: no button the firmware can read (`PIN_BUTTON -1`, the site's `noboot`).
 
+## Backlight, and the owners' GPIO 6 mod (since the 0.17 beta, built, not run)
+
+Stock, the -7's light only turns on and off: EXIO2 on the CH422G, which is the panel's DISP line too. Asked in issue #15
+(2026-11-24) by an owner who had done the mod. What the community found (Home Assistant forum thread "ESP32-S3 7inch
+Capacitive Touch Display Adjust brightness", openHASP discussion #602) [docs]: the backlight driver (MP3302) is cut off
+the DISP line by removing a resistor and a capacitor (the capacitor because the driver needs PWM, not an analogue level;
+designators not given), and a wire goes from GPIO 6, the J8 connector's sensor pin, to it. EXIO2 stays on (and off at 0,
+which also stops the panel). PWM at 1 kHz: other rates made the coil whine for some. High is lit (no one used inverted).
+Under about a fifth the glass is hard to read. Others wired GPIO 16 (the RS-485 test point) the same way.
+
+In the firmware (`RADAR_BL_GPIO6`, the `wave7` build only): SET, VIEW, DIMMING (`bl_pwm`, NVS key `blpwm`, off until
+set), lcd_wave7.c `disp_bl_pwm`: LEDC timer 0 channel 0, 10 bits, 1 kHz on GPIO 6, the percent mapped to 20 + 0.8 p so
+SET's 10% is 28%; turned off, `ledc_stop` and `gpio_reset_pin`. Off by default because without the mod GPIO 6 is a
+sensor's input on J8, and driving it would fight a sensor there.
+
 ## board.h
 
 ```c
@@ -58,7 +73,9 @@ BOOT is GPIO 0, a panel data line: no button the firmware can read (`PIN_BUTTON 
 
 ## sdkconfig and partitions
 
-`sdkconfig.defaults` + `.esp32s3` + `.s3lcd` + `.s3rgb` + `.wave7` (copy in ../board-files.md). What `.wave7` adds:
+`sdkconfig.defaults` + `.esp32s3` + `.s3lcd` + `.s3rgb` + `.layer` + `.wave7` (copy in ../board-files.md, from before
+2026-11-29, when `.wave7` held both: since then the memory part is `.layer`, which the 5" CrowPanels take too, and
+`.wave7` keeps the 8 MB flash, the partition table and the core dump). What the two add:
 run-time stats (the library reads each core's idle share from them); plain malloc of 1 KB or more may go to PSRAM;
 big static state in PSRAM (about 65 KB of internal RAM back); software AES (the hardware AES failed with TLS buffers in
 PSRAM); 8 MB flash, `partitions_wave7.csv`, a core dump on flash; the task watchdog does not watch core 0's idle task

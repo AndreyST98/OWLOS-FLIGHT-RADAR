@@ -1349,7 +1349,9 @@ static void wx_hud(ui_t *u, canvas_t *cv, const weather_t *w)
     y += FONT_LINE_H(&FONT_SMALL) + (small ? 3 : 4);
     const char *kind = KIND_NAME[w->now_kind < WX_KINDS ? w->now_kind : 0];
     const int kx = hud_x(y, y + FONT_LINE_H(&FONT_MEDIUM));
-    if (gfx_touches(cv, y, y + FONT_LINE_H(&FONT_MEDIUM))) font_text_clip(cv, &FONT_MEDIUM, kx, y, kind, C_FOCUS, 255, x1 - kx);
+    const font_t *kf = font_width(&FONT_MEDIUM, kind) <= x1 - kx ? &FONT_MEDIUM : &FONT_SMALL;   // PARTLY CLOUDY lost its Y on the 2.8"
+    const int ky = y + (FONT_LINE_H(&FONT_MEDIUM) - FONT_LINE_H(kf)) / 2;
+    if (gfx_touches(cv, y, y + FONT_LINE_H(&FONT_MEDIUM))) font_text_clip(cv, kf, kx, ky, kind, C_FOCUS, 255, x1 - kx);
     y += FONT_LINE_H(&FONT_MEDIUM) + 2;
     fmt_t(v, sizeof v, w->feels10);
     y = hud_row(cv, y, small ? "FEELS" : "FEELS LIKE", v, C_FOCUS);   // the theme's colours; the warnings' the one accent

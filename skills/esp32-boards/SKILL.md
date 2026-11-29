@@ -78,6 +78,8 @@ Flight Radar's builds, by `RADAR_DISPLAY` number (core/config.h; WiFi Radar uses
 - 19 [zlx2](references/boards/zlx2.md): ZLX-ESP32-2 2.8", C5. Built, experimental.
 - 20 [esp2432s032](references/boards/esp2432s032.md): ESP32-2432S032 3.2" CYD, ESP32, ST7789 320x240 on the 3.5"'s pins.
   Built, experimental.
+- 21 [fnk0104n](references/boards/fnk0104n.md): Freenove FNK0104N 3.5", S3, ST77922 on QSPI turned in software, its own
+  touch. Measured by its contributor, built here, experimental.
 
 Boards without a build of their own:
 

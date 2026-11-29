@@ -80,17 +80,23 @@ to start, and it starts where we stopped.
   touch, one USB-C. Experimental, never run on one here: the pins come from its maker's pin list and
   factory test. Not the NM-CYD-C5's pins: that build leaves its screen dark. Its speaker and its green
   LED are not used.
+- **3.5" Freenove FNK0104N** (the Freenove ESP32-S3 3.5" display): ESP32-S3, ST77922 480x320 IPS on QSPI,
+  its own capacitive touch, a WS2812 LED, its USB-C the S3's own. Experimental, brought in by LazyManJoe
+  (pull request #17), who wrote it and runs it on one: the picture, the colours and the touch work. Not
+  run on one here.
 - **2.8" Elecrow CrowPanel Advance** (the 2.8" HMI ESP32 AI display): ESP32-S3, ST7789 320x240 IPS,
   capacitive touch (FT6336), two USB-C ports (either works). New, not run on one here yet: the pins
   come from Elecrow's examples and schematic.
 - **5" Elecrow CrowPanel Advance** (the 5.0" HMI ESP32 AI display, V1.0 to V1.3): ESP32-S3, 800x480 IPS
   on the RGB bus, capacitive touch (GT911). Experimental, never run on a real board here: the pins come
-  from Elecrow's examples.
+  from Elecrow's examples. Since the 0.17 beta the sweep turns at the panel's own frame rate (see The
+  moving layer), experimental too.
 - **5" Elecrow CrowPanel**, the plain one (DIS07050H), not the Advance: ESP32-S3, 800x480 on the RGB
   bus, capacitive touch (GT911), the same layout. Experimental, brought in by Bert van Mullem (bertvm,
   pull request #11): the pins are the ones a P2000 firmware already runs on this board, and the radar
   itself has not run on one yet. Its BOOT button is the screen's clock line, so the firmware does not
-  read it.
+  read it. Since the 0.17 beta the sweep turns at the panel's own frame rate (see The moving layer),
+  experimental too.
 - **5" Guition JC8048W550**: ESP32-S3, 800x480 on the RGB bus, capacitive touch (GT911). Experimental,
   never run on a real board here: the pins come from one board file so far.
 - **4.3" ESP32-4827S043C**: ESP32-S3, 480x272 on the RGB bus, capacitive touch (GT911), with a layout of
@@ -113,7 +119,11 @@ to start, and it starts where we stopped.
   Brought in by Michael Caldwell-Waller (chipguyhere) from
   the fork [chipguyhere/OWLOS-FLIGHT-RADAR-7-7B](https://github.com/chipguyhere/OWLOS-FLIGHT-RADAR-7-7B),
   and run on one there. Its BOOT button
-  is a line of the panel, so the firmware does not read it.
+  is a line of the panel, so the firmware does not read it. Its light only turns on and off, unless the
+  board has the backlight mod an owner described in issue #15: a wire from GPIO 6 (the J8 connector's
+  sensor pin) to the backlight driver, the driver cut off the panel's DISP line. With the mod, SET, VIEW,
+  DIMMING, GPIO 6 makes BACKLIGHT and NIGHT dim it. Leave it off without the mod: a sensor on J8 would
+  fight it.
 - **7" Waveshare ESP32-S3-Touch-LCD-7B**: the same board with a 1024x600 panel, the layout 15/8 as big,
   the moving layer too. Brought in by Michael Caldwell-Waller, who runs it on one. The writing is 4/5
   of its size for now.
@@ -318,6 +328,8 @@ smaller letters and its list of the nearest planes without their heights.
 - **The gear** under the scope opens the RADAR tab. On the round glass these rows and the units are under VIEW. All of it
   is off until you turn it on, and all of it is for the radar look only:
   - **LOWEST** and **HIGHEST**: only planes between these two heights. The picked plane stays.
+  - **TYPE**: the label says the plane's type, `B738`, where it says the height; a plane that has not said its
+    type keeps its height there. Its colour says the height either way.
   - **DATA BLOCK**: the label says climbing or coming down, and the speed in tens of knots.
   - **AUTOPILOT**: the label says the height set on the autopilot, when the plane sends it: `FL280>350`.
   - **VECTORS**: a line ahead of each plane, its length says how fast.
@@ -461,6 +473,11 @@ in here. The notes on the design, the measurements and what is still open are in
 [a video of the 7B](https://github.com/chipguyhere/OWLOS-FLIGHT-RADAR-7-7B/blob/main/media/wave7b.mp4) on
 live traffic.
 
+Since the 0.17 beta the two 5" Elecrow CrowPanels, the Advance 5.0 and the plain 5.0, have it too, through
+the same library with their own pins and clocks. That is experimental: it has not run on either board
+yet. Up to 0.16 they drew the whole picture again for every frame, a few frames a second. A line in
+`firmware/CMakeLists.txt` (`RADAR_RGB_LAYER`) puts a board back on that way.
+
 - The frame in PSRAM holds only what stands still, and is drawn again in the background as time allows.
   The planes, the sweep and the compass ring are laid over each piece of it while the panel is fed:
   after a chunk of the frame lands in a bounce buffer, the fill lays the moving layer over it just
@@ -489,7 +506,7 @@ and a PC preview.
 
 - `firmware/BUILD.BAT <screen> [COMx]` builds one screen's firmware (and flashes it to COMx). Screens:
   `ili9341` (2.8" CYD, the default), `st7796` (3.5" CYD), `esp2432s032` (3.2" CYD), `gc9a01` (round), `ili9486` (RPi LCD),
-  `es3c28p`, `nmcydc5`, `zlx2`, `crowadv28`, `crowadv50`, `crow50`, `jc8048w550`, `tab5`, `esp4827s043`, `crow70`,
+  `es3c28p`, `nmcydc5`, `zlx2`, `fnk0104n`, `crowadv28`, `crowadv50`, `crow50`, `jc8048w550`, `tab5`, `esp4827s043`, `crow70`,
   `wave7`, `wave7b`, `jc8012`. Each screen has its own build folder and sdkconfig.
 - `firmware/build.sh <screen> [port]` does the same on macOS and Linux for `wave7`, `wave7b`, `jc8012`,
   `crow70` and `crow50`.
@@ -542,6 +559,9 @@ What is where:
 - `site/`: the page that flashes the boards and sends them their settings.
 - `skills/`: what we learned building it, in the Agent Skills format, and `AGENTS.md` for an AI agent.
 
+Pull requests are welcome. They go to the next version's branch (now `0.17`), not to `main`: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## The site's console
 
 The site has a console: CONSOLE at the top right, or Ctrl+`. It works on the boards on the page's cable
@@ -577,19 +597,20 @@ The site talks to the board over the USB cable at 115200 baud, a line each way. 
 - `OWLOS GET` is answered with `OWLOS CFG {...}`: the network's name, `nets` (all it remembers, names
   only; `OWLOS SET {"forget":"name"}` takes one out), home (`lat`, `lon`, `place`,
   `country`), `src`, whether a `key` is stored, `up`, `flip`, `theme`, `look`, `map`, `ground`, `watch`,
-  `vectors`, `beam_step`, `clock`, `block`, `autopilot`, `lost`, `conflict`, `fl_lo`, `fl_hi`, `utc` (seconds
+  `vectors`, `beam_step`, `clock`, `block`, `autopilot`, `lost`, `conflict`, `type`, `fl_lo`, `fl_hi`, `utc` (seconds
   since 1970, 0 not known), `led`, `led_level`, `led_hold`, `led_near`, `led_red`, `version`, `newest` (the site's, `""` not heard
   yet), `uptime` and `ran` in seconds, `reset`, `help` (counted on the map of boards: 0 never asked, 1 yes,
   2 no), `bare` (1 the radar and the weather without their panel), `alerts` (the weather's warnings shown), `names`
   (the map's names on the dark looks), `wx_for` and `look_for` (the weather and the look taking turns, in
   minutes), `led_screen` (1 the LED's events light the screen too; not on e-paper), the weather's
   units `temp_unit`, `pressure_unit`, `wind_unit`, `rain_unit` and `cc`, home's country by its two letters (`""` not known
-  yet), `backlight` and `night` where the light turns down, and `screen` on the 2.8" boards. Never the password, never the key.
+  yet), `backlight` and `night` where the light turns down, `bl_pwm` on the Waveshare 7, and `screen` on the 2.8" boards.
+  Never the password, never the key.
 - `OWLOS SET {...}` with any of `ssid`, `pass`, `key`, `lat`, `lon`, `place`, `country`, `src` (`free` or
   `fr24`), `up` (degrees), `flip`, `theme` (0 to 4), `look` (0 radar, 1 map, 2 classic, 3 weather), `wxpage`
   (the weather's page: 0 the dial, 1 the pressure, 2 the temperature; not kept), `map`, `ground`
   (1 planes on the ground shown, 0 hidden), `vectors`, `beam_step`, `clock`, `block`, `autopilot`, `lost`,
-  `conflict` (each 1 on, 0 off), `fl_lo`, `fl_hi` (flight levels, 0 no limit), `watch`
+  `conflict`, `type` (each 1 on, 0 off), `fl_lo`, `fl_hi` (flight levels, 0 no limit), `watch`
   (`"EZY12AB, G-EUPT"`, `""` empties it), `led` (what
   lights it, added up: 1 SOS, 2 in range, 4 take-off, 8 landing, 16 any near, 32 no data, 64 weather), `led_near`
   (1, 2, 5 or 10 of the distance unit), `led_level` (0 low, 1 mid,
@@ -601,7 +622,8 @@ The site talks to the board over the USB cable at 115200 baud, a line each way. 
   or 60), `led_screen` (1 on, 0 off), the weather's units, each 0
   home's country's own: `temp_unit` (1 C, 2 F), `pressure_unit` (1 hPa,
   2 mmHg, 3 inHg), `wind_unit` (1 km/h, 2 m/s, 3 mph, 4 knots), `rain_unit` (1 mm, 2 inches),
-  `backlight` (0 100%, 1 50%, 2 25%, 3 10%), `night` (0 off, else a step as `backlight`),
+  `backlight` (0 100%, 1 50%, 2 25%, 3 10%), `night` (0 off, else a step as `backlight`), `bl_pwm` (the
+  Waveshare 7 with the backlight mod only: 1 it dims by PWM on GPIO 6, 0 off),
   `screen` (0 v1, 1 v2, 2 v3; on the 3.2" CYD, the NM-CYD-C5, the ZLX-ESP32-2, the CrowPanel Advance and the 5" boards 0 RGB, 1 BGR).
   What is left out stays as it is. Answered with `OWLOS OK` or `OWLOS ERR <why>`.
 

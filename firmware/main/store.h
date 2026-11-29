@@ -40,6 +40,10 @@ void store_save_backlight(int step);
 /* SET's NIGHT: 0 off, else the step the light goes down to while the sun is down at home. kept by itself */
 int  store_load_night(void);
 void store_save_night(int step);
+/* SET's DIMMING, the Waveshare 7's backlight mod: 1 the light dims by PWM on GPIO 6 (config.h RADAR_BL_GPIO6), 0 off,
+ * as till set. kept by itself */
+int  store_load_bl_pwm(void);
+void store_save_bl_pwm(int on);
 /* the weather's warnings shown, 1 << WXA_* (core/weather.h), SET's ALERT rows: all of them till set. kept by itself */
 int  store_load_alerts(void);
 void store_save_alerts(int mask);

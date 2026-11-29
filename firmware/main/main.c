@@ -224,6 +224,8 @@ static uint64_t   s_map_done;          // and which of the plan's, a bit each
 static uint32_t   s_map_try;           // when it last asked for missing ones
 static float      s_fail_kpx;          // a new picture that could not be made: its scale, and when, so it is
 static uint32_t   s_fail_at;           // asked for again 15 s on and not in every round
+static uint8_t    s_map_look = 0xFF;   // the look it was last asked for in
+static uint8_t    s_map_again;         // the look changed in the round before: this round may ask again too
 _Static_assert(MAP_TILES_MAX <= 64, "a bit a tile in s_map_done");
 
 static void map_service(const fr_cfg_t *c)
@@ -233,11 +235,24 @@ static void map_service(const fr_cfg_t *c)
     int w, h, disc;
     ui_ground_size(c, &w, &h, &disc);                       // the look sets its size: the whole screen or the disc
     int same = s_map.ready && s_map.lat == c->lat && s_map.lon == c->lon && s_map.kpx == kpx && s_map.w == w && s_map.h == h;
-    if (same && (s_map_read == s_plan.ntiles || now_ms() - s_map_try < 15000u)) return;
+    /* a map not whole, or not made, tried while another look was up: asked again at once when the look changes,
+     * not 15 s on. WEATHER keeps the radar's map ready, and on the 2.8" since 0.17's weather page its tables hold the
+     * memory a tile is read in: a map asked for there (a new range, the board starting on WEATHER) came with none of
+     * its tiles, and the radar stood without its ground for 15 s after the weather (bench, 2026-11-29). and the round
+     * after too: the look change wakes this task at once, and the screen may not have given the weather's tables back
+     * yet (seen: 0 of 2 tiles right after the change, with 47 KB free) */
+    const int look_new = c->look != s_map_look, from_weather = look_new && s_map_look == LOOK_WEATHER;
+    const int again = look_new || s_map_again;
+    s_map_again = (uint8_t)look_new;
+    s_map_look = c->look;
+    if (same && (s_map_read == s_plan.ntiles || (!again && now_ms() - s_map_try < 15000u))) return;
     /* a new picture that could not be made last time (none of its tiles, or no memory for it): asked
      * for again 15 s on. each try costs TLS handshakes, and on the 3.5" every 5 s of them cut the
      * memory into pieces the tiles then could not use */
-    if (!same && s_fail_at && s_fail_kpx == kpx && now_ms() - s_fail_at < 15000u) return;
+    if (!same && s_fail_at && s_fail_kpx == kpx && !again && now_ms() - s_fail_at < 15000u) return;
+    /* the weather's tables go back to the heap on the screen's next frame (ui_weather.c weather_frame), and the look
+     * change woke this task before it: a few frames on even the slowest boards first */
+    if (from_weather) vTaskDelay(pdMS_TO_TICKS(500));
     if (!same) map_plan(&s_plan, c->lat, c->lon, kpx, w, h, disc);   // a retry asks for the same tiles again
     s_map_try = now_ms();
     int kept = tiles_fetch(s_plan.tiles, s_plan.ntiles);      // the missing ones, when the WiFi is up
@@ -538,6 +553,11 @@ static volatile int      s_backlight_new;  // the site changed it: the screen ta
 /* SET's NIGHT or the site: 0 off, else the step the light goes down to while the sun is down at home */
 static uint8_t           s_night;          // store_load_night. under s_lock
 static volatile int      s_night_new;      // the site changed it: the screen takes it
+#if RADAR_BL_GPIO6
+/* SET's DIMMING or SET bl_pwm: the Waveshare 7's backlight mod, PWM on GPIO 6 (config.h), off till set */
+static uint8_t           s_bl_pwm;         // store_load_bl_pwm. under s_lock
+static volatile int      s_bl_pwm_new;     // the console changed it: the screen takes it
+#endif
 /* the weather's warnings shown, SET's ALERT rows or the site: 1 << WXA_* (core/weather.h), kept like help */
 static uint8_t           s_alerts;         // store_load_alerts. under s_lock
 static volatile int      s_alerts_new;     // the site changed it: the screen takes it
@@ -1079,7 +1099,7 @@ static void say_cfg(void)
      * the stack too, a GET overflowed it and the board restarted (2026-11-18, the CYD and the 3.5").
      * the line is made under the lock and printed after it: printed under it, the screen and the fetch
      * waited ~90 ms at 115200 baud for every GET and every step of a held + (the 2026-11-27 review) */
-    static char ssid[70], place[84], country[68], watch[WATCH_TEXT], dim[40], units[112], turns[64], nets[NETS_KEPT * 72];
+    static char ssid[70], place[84], country[68], watch[WATCH_TEXT], dim[48], units[112], turns[64], nets[NETS_KEPT * 72];
     static char line[2048];
     if (s_say) xSemaphoreTake(s_say, portMAX_DELAY);
     lock();
@@ -1088,6 +1108,9 @@ static void say_cfg(void)
     dim[0] = 0;
 #if RADAR_HAS_DIM
     snprintf(dim, sizeof dim, ",\"backlight\":%d,\"night\":%d", s_backlight, s_night);   // only where the light turns down: the site shows them then
+#endif
+#if RADAR_BL_GPIO6
+    snprintf(dim + strlen(dim), sizeof dim - strlen(dim), ",\"bl_pwm\":%d", s_bl_pwm);   // the Waveshare 7's mod: dims on GPIO 6
 #endif
     /* the weather's units, 0 each home's country's own, and that country's two letters ("" not known yet): the site
      * shows what AUTO is. made here, not in the printf: its arguments are what fills the console's stack */
@@ -1101,7 +1124,7 @@ static void say_cfg(void)
     for (int ev = 0; ev < LIGHT_EVENTS; ev++) led |= s_light_cfg.on[ev] ? 1 << ev : 0;
     snprintf(line, sizeof line, "OWLOS CFG {\"ssid\":\"%s\",\"nets\":[%s],\"lat\":%.5f,\"lon\":%.5f,\"place\":\"%s\",\"country\":\"%s\",\"src\":\"%s\",\"key\":%s,"
            "\"up\":%d,\"flip\":%d,\"theme\":%d,\"look\":%d,\"map\":%d,\"ground\":%d,\"watch\":\"%s\","
-           "\"vectors\":%d,\"beam_step\":%d,\"clock\":%d,\"block\":%d,\"autopilot\":%d,\"lost\":%d,\"conflict\":%d,"
+           "\"vectors\":%d,\"beam_step\":%d,\"clock\":%d,\"block\":%d,\"autopilot\":%d,\"lost\":%d,\"conflict\":%d,\"type\":%d,"
            "\"fl_lo\":%d,\"fl_hi\":%d,\"utc\":%u,"
            "\"led\":%d,\"led_level\":%d,\"led_hold\":%d,\"led_near\":%d,\"led_red\":%d,\"version\":\"%s\",\"newest\":\"%s\","
            "\"uptime\":%u,\"ran\":%u,\"reset\":\"%s\",\"screen\":%d,"
@@ -1110,7 +1133,7 @@ static void say_cfg(void)
            json_esc(s_cfg.place, place, sizeof place), json_esc(s_cfg.country, country, sizeof country),
            s_cfg.source == SRC_FR24 ? "fr24" : "free", s_sec.key[0] ? "true" : "false", s_cfg.up, s_cfg.flip,
            s_cfg.theme, s_cfg.look, s_cfg.map, s_cfg.ground, watch, s_opt.vectors, s_opt.beam_step, s_opt.clock,
-           s_opt.block, s_opt.autopilot, s_opt.lost, s_opt.conflict, s_opt.fl_lo, s_opt.fl_hi,
+           s_opt.block, s_opt.autopilot, s_opt.lost, s_opt.conflict, s_opt.type, s_opt.fl_lo, s_opt.fl_hi,
            (unsigned)net_utc(), led, s_light_cfg.level, s_light_cfg.hold,
            light_near_units(&s_light_cfg), light_red_gpio(&s_light_cfg), FLIGHT_VERSION, s_newest,
            (unsigned)(esp_timer_get_time() / 1000000), (unsigned)s_ran_s, s_reset, s_screen,   // uptime past 49.7 days too
@@ -1137,6 +1160,8 @@ static const char *board_name(void)
     return "st7796";
 #elif RADAR_DISPLAY == DISPLAY_2432S032_320x240
     return "esp2432s032";
+#elif RADAR_DISPLAY == DISPLAY_FNK0104N_480x320
+    return "fnk0104n";
 #elif RADAR_DISPLAY == DISPLAY_ILI9486_480x320
     return "ili9486";
 #elif RADAR_DISPLAY == DISPLAY_GC9A01_240x240
@@ -1225,7 +1250,7 @@ static int set_opt(const char *j, scope_opt_t *o)
     int opted = 0;
     const struct { const char *name; uint8_t *on; } SWITCHES[] = {
         { "vectors", &o->vectors }, { "beam_step", &o->beam_step }, { "clock", &o->clock }, { "block", &o->block },
-        { "autopilot", &o->autopilot }, { "lost", &o->lost }, { "conflict", &o->conflict },
+        { "autopilot", &o->autopilot }, { "lost", &o->lost }, { "conflict", &o->conflict }, { "type", &o->type },
     };
     for (size_t i = 0; i < sizeof SWITCHES / sizeof SWITCHES[0]; i++)
         if (json_num(j, SWITCHES[i].name, &v)) { *SWITCHES[i].on = v != 0; opted = 1; }
@@ -1365,6 +1390,15 @@ static void on_line(const char *line)
         s_night_new = 1;
         unlock();
         store_save_night((int)v);
+    }
+#endif
+#if RADAR_BL_GPIO6
+    if (json_num(j, "bl_pwm", &v) && (v == 0 || v == 1)) {   // the Waveshare 7's backlight mod, on GPIO 6
+        lock();
+        s_bl_pwm = (uint8_t)v;
+        s_bl_pwm_new = 1;
+        unlock();
+        store_save_bl_pwm((int)v);
     }
 #endif
     if (json_num(j, "alerts", &v) && v >= 0 && v <= WXA_ALL) {   // the weather's warnings shown, from the site
@@ -1700,11 +1734,12 @@ static void helper_set(int on)
 #endif
 
 #if LCD_PROFILES
-/* the 2.8" CYD's screen revision (board.h): BOOT in the first seconds, or the site. saved */
+/* the 2.8" CYD's screen revision (board.h): BOOT in the first seconds, or the site. saved first: on the boards
+ * with the moving layer on the RGB bus a new colour order is a restart (lcd_wave7.c disp_profile) */
 static void pick_screen(int screen, uint32_t now, const char *by)
 {
-    disp_profile(screen);
     store_save_screen(screen);
+    disp_profile(screen);
     s_screen = screen;
 #if RADAR_HAS_BUTTON
     ui_screen_name = disp_profile_name();
@@ -1719,7 +1754,7 @@ static void pick_screen(int screen, uint32_t now, const char *by)
  * turns with it, so it needs no new crosses */
 static void screen_flip(int on)
 {
-#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486 || DISP_WAVE7 || DISP_JC8012
+#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486 || DISP_ST77922 || DISP_S3_LAYER || DISP_JC8012
     disp_flip(on);
 #endif
 #if RADAR_TOUCH_CAL
@@ -1809,6 +1844,14 @@ static SemaphoreHandle_t s_early_done;
 static void early_task(void *arg)
 {
     (void)arg;
+#if LCD_PROFILES
+    {   // the colour order the panel starts in, as the ui task picks it later: the 5" CrowPanels' panel starts once
+        static const int ORDER[LCD_PROFILES] = LCD_ORDER;
+        int screen = store_load_screen();
+        if (screen < 0 || screen >= LCD_PROFILES) screen = ORDER[0];
+        disp_profile(screen);
+    }
+#endif
     disp_flip(s_cfg.flip);
     disp_init();
     s_top = (canvas_t){ heap_caps_calloc(GFX_PW * TOP_ROWS, sizeof(uint32_t), MALLOC_CAP_INTERNAL), 0, TOP_ROWS, 0, UI_LAYER_TOP, 0 };
@@ -2651,7 +2694,7 @@ drawn:
 }
 #endif
 
-#if (DISP_JC8012 || DISP_WAVE7) && CONFIG_FREERTOS_USE_TRACE_FACILITY
+#if (DISP_JC8012 || DISP_S3_LAYER) && CONFIG_FREERTOS_USE_TRACE_FACILITY
 /* (chipguyhere) where the internal RAM is, once a minute: each region of it (free, in one piece,
  * at the least) and each task's stack (bytes never used, and whether it is in the PSRAM) */
 static void mem_report(void)
@@ -2709,7 +2752,7 @@ static void ui_task(void *arg)
     ovl_waiter(xTaskGetCurrentTaskHandle());
     ovl_planner_start(disp_frame_us, 0, 6);            // the next frame's busiest chunks, beside and above this task
 #else
-#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486
+#if DISP_LCD_SPI || DISP_LCD_RGB || DISP_LCD_DSI || DISP_ILI9486 || DISP_ST77922
     disp_flip(c.flip);
 #endif
     disp_init();
@@ -2734,7 +2777,13 @@ static void ui_task(void *arg)
     s_ui.turn_wx = s_turn_wx;                          // the weather and the look taking turns
     s_ui.turn_look = s_turn_look;
     s_ui.screen_alarm = s_screen_alarm;                // the LED's events on the screen too
+#if RADAR_BL_GPIO6
+    s_ui.bl_pwm = s_bl_pwm;                            // the Waveshare 7's backlight mod
+#endif
     unlock();
+#if RADAR_BL_GPIO6
+    disp_bl_pwm(s_ui.bl_pwm);                          // before the light comes up: it dims on GPIO 6 from the first frame
+#endif
     led_init(light_red_gpio(&s_ui.light));
     s_ui.map = &s_map;                                 // the fetch task makes it, the scope draws it
     ui_clock_us = now_us;                              // the layers get timed, the 10 s log says where it goes
@@ -2747,7 +2796,7 @@ static void ui_task(void *arg)
     keys_init();
     esp_task_wdt_add(NULL);
     tp_init();
-#if RADAR_OVERLAY
+#if RADAR_OVERLAY && !DISP_RGB_LAYER                   // the 5" CrowPanels keep the alignment they had up to 0.16
     /* the Waveshare 7/7B (chipguyhere): a capacitive GT911 that counts the glass's own pixels, so how
      * its numbers fall on the screen is known: the layout is the glass scaled down (config.h GFX_SCALE),
      * turned with the picture when it is turned. the five-cross alignment is never started. a port of
@@ -3043,6 +3092,18 @@ static void ui_task(void *arg)
             store_save_night(s_ui.night);
             sun_at = 0;
         }
+#if RADAR_BL_GPIO6
+        if (s_bl_pwm_new || cmd.bl_pwm) {              // the Waveshare 7's backlight mod: the console's, or SET's DIMMING
+            lock();
+            if (s_bl_pwm_new) s_ui.bl_pwm = s_bl_pwm;
+            else s_bl_pwm = s_ui.bl_pwm;
+            s_bl_pwm_new = 0;
+            unlock();
+            if (cmd.bl_pwm) store_save_bl_pwm(s_ui.bl_pwm);
+            disp_bl_pwm(s_ui.bl_pwm);
+            disp_backlight(light);                     // the light as it is, on the pin it is on now
+        }
+#endif
         if (s_alerts_new) {                            // the site's: the weather's warnings shown
             lock();
             s_ui.alerts = s_alerts;
@@ -3098,7 +3159,7 @@ static void ui_task(void *arg)
         }
         if (page_there()) {                            // and what a finger did here goes there
             if (cmd.cfg || cmd.opt || cmd.help || cmd.bare || cmd.backlight || cmd.night || cmd.alerts || cmd.units || cmd.names ||
-                cmd.turns || cmd.screen_alarm)
+                cmd.turns || cmd.screen_alarm || cmd.bl_pwm)
                 say_cfg();
             if (s_ui.sel != s_sel_told) {
                 s_sel_told = s_ui.sel;
@@ -3319,7 +3380,7 @@ static void ui_task(void *arg)
             ESP_LOGI(TAG, "RAM %u free, %u in one piece, %u at the least", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 #endif
-#if (DISP_JC8012 || DISP_WAVE7) && CONFIG_FREERTOS_USE_TRACE_FACILITY
+#if (DISP_JC8012 || DISP_S3_LAYER) && CONFIG_FREERTOS_USE_TRACE_FACILITY
             static uint8_t s_mem_n;
             if (s_mem_n++ % 6 == 0) mem_report();
 #endif
@@ -3465,6 +3526,9 @@ void app_main(void)
     s_bare = (uint8_t)store_load_bare();
     s_backlight = (uint8_t)store_load_backlight();
     s_night = (uint8_t)store_load_night();
+#if RADAR_BL_GPIO6
+    s_bl_pwm = (uint8_t)store_load_bl_pwm();
+#endif
     s_alerts = (uint8_t)store_load_alerts();
     store_load_units(&s_units);
     s_names = (uint8_t)store_load_names();
@@ -3486,7 +3550,7 @@ void app_main(void)
     /* the TLS handshake runs on the fetch task, and the map is made there. one core (the C3): it
      * gets the screen's priority, the two take turns a tick each. under the screen it had less
      * than a millisecond a frame, a map took it over ten seconds and IDLE starved into the watchdog */
-#if DISP_JC8012 || DISP_WAVE7
+#if DISP_JC8012 || DISP_S3_LAYER
     /* (chipguyhere) its stack in the PSRAM: 12 KB the internal RAM has not got to spare. with XIP
      * from PSRAM a flash write leaves the cache on, so a stack there is safe (spi_flash_os_func_app.c) */
     if (xTaskCreatePinnedToCoreWithCaps(fetch_task, "fetch", 12288, NULL, 4, &s_fetch, 0, MALLOC_CAP_SPIRAM) != pdPASS)

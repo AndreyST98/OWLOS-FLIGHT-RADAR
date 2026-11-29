@@ -2410,6 +2410,15 @@ bool ESP32S3_Touch_LCD_7_7B::_applyBoard() {
         _defaultPclk = 30000000;                  // ~32.7 Hz
         _minPclk = LCD7_7B_MIN_PCLK_HZ_7B;
         break;
+    case ESP32S3_Touch_LCD_7_7B_Board::MODEL_OTHER: {  // (OWLOS) fork addition: the panel as the app gave it
+        const ESP32S3_Touch_LCD_7_7B_Board::Other *o = _board.other();
+        _width = o->width; _height = o->height;
+        _hpw = o->hpw; _hbp = o->hbp; _hfp = o->hfp;
+        _vpw = o->vpw; _vbp = o->vbp; _vfp = o->vfp;
+        _defaultPclk = o->pclk_hz;
+        _minPclk = 0;                             // its maker's clock is the one known to work
+        break;
+    }
     default:
         return false;
     }
@@ -2547,6 +2556,16 @@ bool ESP32S3_Touch_LCD_7_7B::begin(uint32_t pclk_hz, uint16_t rotation) {
     panel_config.data_gpio_nums[13] = PIN_LCD_R2;
     panel_config.data_gpio_nums[14] = PIN_LCD_R3;
     panel_config.data_gpio_nums[15] = PIN_LCD_R4;
+    // (OWLOS) fork addition: another maker's board names its own pins and its syncs' idle level
+    if (const ESP32S3_Touch_LCD_7_7B_Board::Other *o = _board.other()) {
+        panel_config.hsync_gpio_num = o->hsync;
+        panel_config.vsync_gpio_num = o->vsync;
+        panel_config.de_gpio_num = o->de;
+        panel_config.pclk_gpio_num = o->pclk;
+        for (int i = 0; i < 16; i++) panel_config.data_gpio_nums[i] = o->data[i];
+        panel_config.timings.flags.hsync_idle_low = o->sync_idle_low;
+        panel_config.timings.flags.vsync_idle_low = o->sync_idle_low;
+    }
 
     esp_err_t ret = esp_lcd_new_rgb_panel(&panel_config, &_panel_handle);
     if (ret != ESP_OK) {

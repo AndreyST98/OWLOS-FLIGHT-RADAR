@@ -4,22 +4,28 @@
  * from a frame in the PSRAM (lcd_wave7_panel.cpp); here that frame is the background: everything
  * but what moves, drawn strip by strip as time allows into the frame that does not show, and shown
  * from the next panel frame on once it is whole. what moves goes over it as the panel is fed (ovl.c).
+ * the 5" CrowPanels too since the 0.17 beta (board.h DISP_RGB_LAYER): the same library on another
+ * maker's board, its panel's pins and clocks from board.h, its backlight and the touch's waking
+ * lcd_rgb.c's. experimental: written without such a board at hand
  */
 #include "display.h"
-#if DISP_WAVE7
+#if DISP_S3_LAYER
 
 #include <string.h>
+#include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ovl.h"
 #include "sdkconfig.h"
 
-/* sdkconfig.defaults.wave7 is read only when a build folder's sdkconfig is first made: a folder built
+/* sdkconfig.defaults.layer is read only when a build folder's sdkconfig is first made: a folder built
  * before it (or for another board) keeps the old settings, and the board then runs out of internal
  * RAM and hangs on a dark screen after the WiFi starts. seen on the -7, 2026-11-11 */
 #if !CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY || CONFIG_MBEDTLS_HARDWARE_AES || CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL > 1024
-#error "this build folder's sdkconfig predates sdkconfig.defaults.wave7: delete the folder (or its sdkconfig) and build again"
+#error "this build folder's sdkconfig predates sdkconfig.defaults.layer: delete the folder (or its sdkconfig) and build again"
 #endif
 
 static const char *TAG = "lcd";
@@ -37,10 +43,14 @@ uint32_t    w7_period_us(void);
 const char *w7_model_name(void);
 void        w7_log(void);
 void        w7_written(const void *addr, size_t len);
+void        w7_profile(int p);
 
 static int s_ok, s_flip, s_draw = 1, s_two;
 
-#if RADAR_DISPLAY == DISPLAY_WAVE7B_1024x600
+#if DISP_RGB_LAYER
+#define WANT_MODEL 0xFF                                 // the library's other board: the panel board.h has
+#define OTHER_BUILD "right"
+#elif RADAR_DISPLAY == DISPLAY_WAVE7B_1024x600
 #define WANT_MODEL 0x7B
 #define OTHER_BUILD "wave7"
 #else
@@ -56,8 +66,18 @@ static const uint16_t *shown_row(int py)
     return fb ? fb + (size_t)py * GFX_PW : NULL;
 }
 
+#if DISP_RGB_LAYER
+static int s_profile, s_started;
+static const char *const PROFILE_NAME[LCD_PROFILES] = { "RGB", "BGR" };   // as lcd_rgb.c's
+#endif
+
 void disp_init(void)
 {
+#if DISP_RGB_LAYER
+    s_started = 1;
+    rgb_board_start();                                 // the board's own chip or light pin, the touch awake
+    w7_profile(s_profile);                             // the colour order the panel starts with
+#endif
     const int layer = ovl_init();
     const int model = w7_begin(layer ? ovl_chunk : NULL, layer ? ovl_prepare : NULL, layer ? ovl_want : NULL,
                                layer ? ovl_src : NULL);
@@ -74,9 +94,64 @@ void disp_init(void)
     s_ok = 1;
     ESP_LOGI(TAG, "%s, %dx%d, %s, the moving layer %s", w7_model_name(), GFX_PW, GFX_PH,
              s_two ? "two frames" : "one frame", layer ? "over it" : "NOT THERE");
+#if DISP_RGB_LAYER
+    ESP_LOGI(TAG, "the moving layer on this board is experimental (0.17 beta): the colours %s, the panel at %d MHz",
+             PROFILE_NAME[s_profile], LCD_RGB_HZ / 1000000);
+#endif
 }
 
+#if DISP_RGB_LAYER
+void disp_backlight(int percent) { if (s_ok) rgb_board_light(percent); }
+#elif RADAR_BL_GPIO6
+/* the Waveshare 7: the expander turns the light on and off (EXIO2, the panel's DISP line too), and with an
+ * owner's mod (config.h RADAR_BL_GPIO6, issue #15) PWM on GPIO 6 dims it. 1 kHz, as the mod's owners run it:
+ * at other rates some heard the driver's coil. high is lit. the lowest fifth is left out, the glass is hard
+ * to read under it: SET's 10% is 28% on the pin */
+#define BL_PIN 6
+#define BL_HZ  1000
+static int s_bl_pwm, s_bl_pct;                         // 0 till the first disp_backlight: dark, then the ramp, no flash at the start
+
+static void bl_duty(void)
+{
+    const int p = s_bl_pct <= 0 ? 0 : 20 + s_bl_pct * 80 / 100;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (uint32_t)(1023 * p / 100));
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+void disp_bl_pwm(int on)
+{
+    on = on ? 1 : 0;
+    if (on == s_bl_pwm) return;
+    if (on) {
+        const ledc_timer_config_t t = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
+                                        .timer_num = LEDC_TIMER_0, .freq_hz = BL_HZ, .clk_cfg = LEDC_AUTO_CLK };
+        const ledc_channel_config_t c = { .gpio_num = BL_PIN, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
+                                          .timer_sel = LEDC_TIMER_0, .duty = 0, .hpoint = 0 };
+        if (ledc_timer_config(&t) != ESP_OK || ledc_channel_config(&c) != ESP_OK) {
+            ESP_LOGE(TAG, "no PWM on GPIO %d: the light stays on and off", BL_PIN);
+            return;
+        }
+        s_bl_pwm = 1;
+        bl_duty();
+        ESP_LOGI(TAG, "the light dims by PWM on GPIO %d (the backlight mod), %d Hz", BL_PIN, BL_HZ);
+    } else {
+        ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+        gpio_reset_pin(BL_PIN);                        // not driven any more, as the J8 connector's sensor pin is
+        s_bl_pwm = 0;
+        ESP_LOGI(TAG, "GPIO %d let go: the light only on and off", BL_PIN);
+    }
+}
+
+void disp_backlight(int percent)
+{
+    if (!s_ok) return;
+    s_bl_pct = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    if (s_bl_pwm) bl_duty();
+    w7_backlight(s_bl_pct);                            // the expander: on, or off at 0 (the panel's DISP with it)
+}
+#else
 void disp_backlight(int percent) { if (s_ok) w7_backlight(percent < 0 ? 0 : percent > 100 ? 100 : percent); }
+#endif
 
 int disp_bg_ready(void) { return !s_ok || !s_two || w7_active() == w7_pending(); }
 
@@ -120,9 +195,29 @@ void disp_flip(int on)
     ovl_flip(on);
 }
 
+#if DISP_RGB_LAYER
+/* the two colour orders, BOOT in the first seconds or the site, as lcd_rgb.c has them. before disp_init: the
+ * pins the panel starts with. after: the library cannot start its panel again, so the board starts again in
+ * the other colours (main.c pick_screen has saved the choice by then) */
+int disp_profiles(void) { return LCD_PROFILES; }
+const char *disp_profile_name(void) { return PROFILE_NAME[s_profile]; }
+void disp_profile(int p)
+{
+    p = p >= 0 && p < LCD_PROFILES ? p : 0;
+    if (!s_started) {
+        s_profile = p;
+        return;
+    }
+    if (p == s_profile) return;
+    ESP_LOGW(TAG, "the screen starts as %s from now on: restarting", PROFILE_NAME[p]);
+    vTaskDelay(pdMS_TO_TICKS(300));                    // the log line and the console's answer out first
+    esp_restart();
+}
+#else
 int disp_profiles(void) { return 1; }
 void disp_profile(int p) { (void)p; }
 const char *disp_profile_name(void) { return "RGB"; }
+#endif
 void disp_pack_under(const canvas_t *under) { disp_strip(under); }
 void disp_strip2(const canvas_t *cv, int under_rows) { (void)under_rows; disp_strip(cv); }
 int disp_rows(int rows) { (void)rows; return 1; }

@@ -5,6 +5,7 @@
  * are set. the one way in is the WiFi page: a password typed there is handed to the firmware
  * with ui_cmd_t.wifi, and the firmware wipes the screen's copy */
 #pragma once
+#include <stddef.h>
 #include "sky.h"
 #include "gfx.h"
 #include "map.h"
@@ -79,7 +80,10 @@ typedef struct {
     uint8_t  lost;         /* a plane with no fresh position is marked */
     uint8_t  conflict;     /* two planes closing on each other go red */
     int16_t  fl_lo, fl_hi; /* only planes between these, hundreds of feet. 0: no limit */
+    /* kept under a key of its own (store.c), the blob above as an older firmware reads it: */
+    uint8_t  type;         /* the label's second line is the plane's type, B738, not its height (issue #12) */
 } scope_opt_t;
+#define SCOPE_OPT_KEPT offsetof(scope_opt_t, type)   /* the "scope" blob: up to here */
 void scope_opt_defaults(scope_opt_t *o);
 float range_km(const fr_cfg_t *c);                 /* the radius of the scope */
 float unit_km(int dist_unit);                      /* km in one of DIST_* */
@@ -133,6 +137,7 @@ typedef struct {
     uint8_t bare;          /* ui_t.bare changed: keep it */
     uint8_t backlight;     /* ui_t.backlight changed: use it, keep it */
     uint8_t night;         /* ui_t.night changed: use it, keep it */
+    uint8_t bl_pwm;        /* ui_t.bl_pwm changed: use it, keep it */
     uint8_t alerts;        /* ui_t.alerts changed: keep it */
     uint8_t units;         /* ui_t.units changed: keep it */
     uint8_t names;         /* ui_t.names changed: keep it */
@@ -196,6 +201,7 @@ typedef struct {
     uint8_t  bare;         /* the radar without its panel, the scope in the middle (its three dots). the firmware keeps it */
     uint8_t  backlight;    /* the screen's light, a step of UI_BACKLIGHTS, 0 the brightest. SET's BACKLIGHT, the firmware keeps it */
     uint8_t  night;        /* SET's NIGHT: 0 off, else the step the light goes down to while the sun is down at home */
+    uint8_t  bl_pwm;       /* SET's DIMMING, the Waveshare 7's mod: the light dims by PWM on GPIO 6 (config.h RADAR_BL_GPIO6) */
     /* the WiFi page and its keyboard. the keyboard types the home and the watch list too */
     int      wifi_scroll;
     char     wifi_ssid[33];
