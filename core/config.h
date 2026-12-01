@@ -188,7 +188,7 @@
                        RADAR_DISPLAY != DISPLAY_GC9A01_240x240 && RADAR_DISPLAY != DISPLAY_CROWADV50_800x480)
 /* the Waveshare 7 turns its light only on and off, through its expander. with an owner's mod (issue #15:
  * a wire from GPIO 6 to the feedback test point of the backlight driver, nothing taken off) it dims by
- * inverted PWM on GPIO 6 (lcd_wave7.c). off until set on the board (SET, VIEW, DIMMING) or by SET bl_pwm: without the mod GPIO 6 is
+ * PWM on GPIO 6, the duty the light (lcd_wave7.c). off until set on the board (SET, VIEW, DIMMING) or by SET bl_pwm: without the mod GPIO 6 is
  * the J8 connector's sensor input, and a sensor plugged in there would fight it */
 #define RADAR_BL_GPIO6 (RADAR_DISPLAY == DISPLAY_WAVE7_800x480)
 

@@ -83,8 +83,16 @@ void console_start(console_line_fn fn)
 #if CONFIG_ESP_CONSOLE_UART
     /* the receiving side, and a 4 KB ring for what goes out, which stdout now writes into: without it every
      * printf and log line waited for the UART at 115200 baud, spinning, a GET's CFG ~90 ms and the page's planes
-     * (13 KB every 5 s) ~1.2 s of a core (the 2026-11-27 review). a full ring now blocks the task, it sleeps */
-    if (uart_driver_install(UART_NUM_0, 2048, 4096, 0, NULL, 0) != ESP_OK) {
+     * (13 KB every 5 s) ~1.2 s of a core (the 2026-11-27 review). a full ring now blocks the task, it sleeps.
+     * no PSRAM (the 2.8" CYD, the round C3): no ring. its 4 KB came off the heap for good, and the 2.8"'s map
+     * tiles need a 16 KB block of it to come in over TLS: in a busy area they never came (2026-12-01). there the
+     * task waits for the UART as up to 0.16, but asleep, the driver's: no core spins */
+#if CONFIG_SPIRAM
+    const int tx_ring = 4096;
+#else
+    const int tx_ring = 0;
+#endif
+    if (uart_driver_install(UART_NUM_0, 2048, tx_ring, 0, NULL, 0) != ESP_OK) {
         ESP_LOGE(TAG, "no UART driver: settings can't come from the site on UART0");
         return;
     }

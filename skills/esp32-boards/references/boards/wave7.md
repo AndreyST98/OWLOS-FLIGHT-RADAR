@@ -37,31 +37,34 @@ lcd_wave7.c does it before `tp_init`. ../../../esp32-lcd-touch/references/touch/
 
 BOOT is GPIO 0, a panel data line: no button the firmware can read (`PIN_BUTTON -1`, the site's `noboot`).
 
-## Backlight, and the owners' GPIO 6 mod (since the 0.17 beta, built, not run)
+## Backlight, and the owners' GPIO 6 mod (since the 0.17 beta, run by the mod's owner)
 
 Stock, the -7's light only turns on and off: EXIO2 on the CH422G, which is the panel's DISP line too. Asked in issue #15
-(2026-11-24) by an owner who had done the mod, and there are two mods, wired differently, that dim opposite ways:
+(2026-11-24) by an owner who had done the mod. Two mods are about, wired differently:
 
-- The issue's, the one the firmware follows (the owner's own words and photos in the issue, 2026-11-29) [measured by
-  the owner]: a wire from GPIO 6, the J8 connector's sensor pin, to a test point on the feedback of the AP3032 backlight
-  driver; nothing taken off, no parts added. The easy way: the 3-pin cable from Waveshare's box, its 3V3 and GND wires
-  taken out of the connector, the sensor wire soldered to the test point. EXIO2 is only a static enable, left on: an
-  unmodded board stays at full light. The PWM is inverted, 0% duty the brightest and 100% the darkest; about 5 kHz,
-  as the owner gave it. Waveshare's own boards with dimming do the same, a PWM on the driver's feedback.
+- The issue's, the one the firmware follows [measured by the owner on the 0.17 beta, 2026-11-29]: a wire from GPIO 6,
+  the J8 connector's sensor pin, to a test point on the feedback of the AP3032 backlight driver; nothing taken off, no
+  parts added. The easy way: the 3-pin cable from Waveshare's box, its 3V3 and GND wires taken out of the connector,
+  the sensor wire soldered to the test point. EXIO2 is only a static enable, left on: an unmodded board stays at full
+  light. The duty is the light: more duty, brighter. At 5 kHz the coil sang while dimmed; it also hums a little at
+  full light without any PWM, the step-up's own.
 - The community's (Home Assistant forum thread "ESP32-S3 7inch Capacitive Touch Display Adjust brightness", openHASP
   discussion #602) [docs]: the driver (MP3302 there) cut off the DISP line by removing a resistor and a capacitor, and
-  the wire from GPIO 6 to its enable; 1 kHz, high is lit. The firmware's inverted PWM would dim that one the wrong way
-  round. Others wired GPIO 16 (the RS-485 test point) the same way.
+  the wire from GPIO 6 to its enable; 1 kHz, high is lit. Others wired GPIO 16 (the RS-485 test point) the same way.
+  Waveshare's -7B dims at 1 kHz.
 
-The 0.17 beta's first build (2026-11-29) had the community's mod in mind, high lit at 1 kHz, while the issue's owner
-had already said it was inverted: read the asker's last answer before building on what others did. Under about a
-fifth the glass is hard to read.
+How the beta got there, three builds in one day: the first had the community's mod in mind (high lit, 1 kHz) while
+the issue's owner had already written "inverted"; the second followed those words (0% duty the brightest, 5 kHz, the
+light 20 + 0.8 p); on the board it was backwards, the owner had read "inverted" in other code, not off his own board.
+Lessons: read the asker's last answer before building on what others did; a polarity someone read is not one they
+measured, so ask "did you see it on your board?" before building; the light in SET's steps is what the owner wants,
+not a floor of the firmware's own; keep a PWM near a coil above 20 kHz.
 
 In the firmware (`RADAR_BL_GPIO6`, the `wave7` build only): SET, VIEW, DIMMING (`bl_pwm`, NVS key `blpwm`, off until
-set), lcd_wave7.c `disp_bl_pwm`: LEDC timer 0 channel 0, 10 bits, 5 kHz on GPIO 6, the light 20 + 0.8 p percent so
-SET's 10% is 28%, the duty 100 minus that; the channel starts at that duty, not 0, so turning it on does not flash
-full light. Turned off, `ledc_stop` and `gpio_reset_pin`. Off by default because without the mod GPIO 6 is a sensor's
-input on J8, and driving it would fight a sensor there.
+set), lcd_wave7.c `disp_bl_pwm`: LEDC timer 0 channel 0, 10 bits, 25 kHz on GPIO 6, the duty 1024 p / 100 (1024 holds
+it high, IDF 5.5 takes 2^bits as full); the channel starts at that duty, not 0, so turning it on does not flash dark.
+Turned off, `ledc_stop` and `gpio_reset_pin`. Off by default because without the mod GPIO 6 is a sensor's input on
+J8, and driving it would fight a sensor there. 25 kHz not yet run on the board (2026-11-30).
 
 ## board.h
 

@@ -6,6 +6,7 @@
  * before the site sent any settings it shows the demo sky, so the board is never blank.
  */
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1092,15 +1093,32 @@ static const char *json_esc(const char *s, char *out, int cap)
     return out;
 }
 
+/* the CFG line into buf, or printed at once where there was no memory for buf */
+static void __attribute__((format(printf, 3, 4))) cfg_line(char *buf, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    if (buf) {
+        vsnprintf(buf, cap, fmt, ap);
+    } else {
+        vprintf(fmt, ap);
+    }
+    va_end(ap);
+}
+
+#define CFG_LINE 2048
+
 static void say_cfg(void)
 {
     /* static, and used only under s_say: the site's line and the screen both say this. a GET says it on
      * the console's task, 4 KB of stack, and this printf of fifty fields needs much of it: with these on
      * the stack too, a GET overflowed it and the board restarted (2026-11-18, the CYD and the 3.5").
      * the line is made under the lock and printed after it: printed under it, the screen and the fetch
-     * waited ~90 ms at 115200 baud for every GET and every step of a held + (the 2026-11-27 review) */
+     * waited ~90 ms at 115200 baud for every GET and every step of a held + (the 2026-11-27 review).
+     * the line itself from the heap while it is said: static, its 2 KB were the 2.8" CYD's heap for good,
+     * which its map tiles need (2026-12-01). no memory for it: printed under the lock, as up to 0.16 */
     static char ssid[70], place[84], country[68], watch[WATCH_TEXT], dim[48], units[112], turns[64], nets[NETS_KEPT * 72];
-    static char line[2048];
+    char *line = malloc(CFG_LINE);
     if (s_say) xSemaphoreTake(s_say, portMAX_DELAY);
     lock();
     const int nt = snprintf(turns, sizeof turns, ",\"wx_for\":%d,\"look_for\":%d", s_turn_wx, s_turn_look);   // the weather's turns, minutes
@@ -1122,7 +1140,7 @@ static void say_cfg(void)
         at += snprintf(nets + at, sizeof nets - (size_t)at, "%s\"%s\"", i ? "," : "", json_esc(s_nets.n[i].ssid, ssid, sizeof ssid));
     int led = 0;                                       // the LED's events as bits: 1 sos, 2 in range, 4 take-off, 8 landing, 16 near, 32 no data, 64 weather
     for (int ev = 0; ev < LIGHT_EVENTS; ev++) led |= s_light_cfg.on[ev] ? 1 << ev : 0;
-    snprintf(line, sizeof line, "OWLOS CFG {\"ssid\":\"%s\",\"nets\":[%s],\"lat\":%.5f,\"lon\":%.5f,\"place\":\"%s\",\"country\":\"%s\",\"src\":\"%s\",\"key\":%s,"
+    cfg_line(line, CFG_LINE, "OWLOS CFG {\"ssid\":\"%s\",\"nets\":[%s],\"lat\":%.5f,\"lon\":%.5f,\"place\":\"%s\",\"country\":\"%s\",\"src\":\"%s\",\"key\":%s,"
            "\"up\":%d,\"flip\":%d,\"theme\":%d,\"look\":%d,\"map\":%d,\"ground\":%d,\"watch\":\"%s\","
            "\"vectors\":%d,\"beam_step\":%d,\"clock\":%d,\"block\":%d,\"autopilot\":%d,\"lost\":%d,\"conflict\":%d,\"type\":%d,"
            "\"fl_lo\":%d,\"fl_hi\":%d,\"utc\":%u,"
@@ -1139,7 +1157,10 @@ static void say_cfg(void)
            (unsigned)(esp_timer_get_time() / 1000000), (unsigned)s_ran_s, s_reset, s_screen,   // uptime past 49.7 days too
            (double)s_cfg.range, s_cfg.dist_unit, s_cfg.alt_unit, s_cfg.labels, s_help, s_bare, s_alerts, s_names, dim, units, turns);
     unlock();
-    fputs(line, stdout);
+    if (line) {
+        fputs(line, stdout);
+        free(line);
+    }
     if (s_say) xSemaphoreGive(s_say);
 }
 
@@ -1275,6 +1296,10 @@ static int set_light(const char *j, light_cfg_t *l)
     return lit;
 }
 
+/* what a SET is read into: the secrets and the network list as it is now */
+typedef struct { secrets_t sec; nets_t nets; } set_mem_t;
+static void on_set(const char *j, secrets_t *sec, nets_t *nets);
+
 static void on_line(const char *line)
 {
     if (!strncmp(line, "OWLOS HELLO", 11)) { say_ready(); return; }
@@ -1331,26 +1356,37 @@ static void on_line(const char *line)
         return;
     }
     if (strncmp(line, "OWLOS SET ", 10)) return;
-    const char *j = line + 10;
-    /* sec and nets (below) are 1.2 KB: static, off the console task's 4 KB stack, where a GET's printf runs on top
-     * of this frame (the 2026-11-27 review). one line at a time (console.c's s_one), wiped at the end */
-    static secrets_t sec;
+    /* sec and nets are 1.2 KB: off the console task's 4 KB stack, where a GET's printf runs on top of this frame
+     * (the 2026-11-27 review), and from the heap only while a SET is read: static, they were the 2.8" CYD's heap
+     * for good, which its map tiles need (2026-12-01). wiped before they go back, whatever way the SET ended */
+    set_mem_t *m = calloc(1, sizeof *m);
+    if (!m) {
+        printf("OWLOS ERR no memory to read the settings in, send them again\n");
+        return;
+    }
+    on_set(line + 10, &m->sec, &m->nets);
+    memset(m, 0, sizeof *m);                           // the password and the key not left in the heap
+    free(m);
+}
+
+static void on_set(const char *j, secrets_t *sec, nets_t *nets)
+{
     fr_cfg_t c;
     lock();
-    sec = s_sec;
+    *sec = s_sec;
     c = s_cfg;
     unlock();
     double v;
     int wifi = 0;
-    if (json_str(j, "ssid", sec.ssid, sizeof sec.ssid)) wifi = 1;
-    if (json_str(j, "pass", sec.pass, sizeof sec.pass)) wifi = 1;
+    if (json_str(j, "ssid", sec->ssid, sizeof sec->ssid)) wifi = 1;
+    if (json_str(j, "pass", sec->pass, sizeof sec->pass)) wifi = 1;
     char forget[33] = "";
     json_str(j, "forget", forget, sizeof forget);
-    const int keyed = json_str(j, "key", sec.key, sizeof sec.key);
+    const int keyed = json_str(j, "key", sec->key, sizeof sec->key);
     /* what the SET says is put on a copy here, to check it and to log it, and again under the lock on the settings
      * as they are then (set_cfg, set_opt, set_light): written back whole, the copy taken here undid what another
      * task did meanwhile - geocode's town, the screen's WiFi page (the 2026-11-27 review) */
-    const int home = set_cfg(j, &c, sec.key[0] != 0);
+    const int home = set_cfg(j, &c, sec->key[0] != 0);
     scope_opt_t opt;                                   // the radar's options
     lock();
     opt = s_opt;
@@ -1479,16 +1515,16 @@ static void on_line(const char *line)
 #endif
     if (c.lat < -90 || c.lat > 90 || c.lon < -180 || c.lon > 180) { printf("OWLOS ERR home is not on Earth\n"); return; }
     lock();
-    if (wifi && sec.ssid[0]) nets_put(&s_nets, sec.ssid, sec.pass);
+    if (wifi && sec->ssid[0]) nets_put(&s_nets, sec->ssid, sec->pass);
     else if (wifi) nets_forget(&s_nets, s_sec.ssid);    // "ssid":"": the one in use goes, the next takes its place
     if (forget[0] && nets_forget(&s_nets, forget)) wifi = 1;
-    if (wifi) nets_changed(&sec);
+    if (wifi) nets_changed(sec);
     else if (keyed) {                                  // the key alone: the network stays as it is now
         secrets_t now = s_sec;
-        memcpy(now.key, sec.key, sizeof now.key);
-        sec = now;
+        memcpy(now.key, sec->key, sizeof now.key);
+        *sec = now;
     }
-    if (wifi || keyed) s_sec = sec;                    // the secrets only when the SET named them
+    if (wifi || keyed) s_sec = *sec;                   // the secrets only when the SET named them
     fr_cfg_t live = s_cfg;                             // the settings as they are now, the SET's fields on them
     set_cfg(j, &live, s_sec.key[0] != 0);
     if (s_cfg.lat != live.lat || s_cfg.lon != live.lon) s_home_cc[0] = 0;   // another home: its country, geocode() asks
@@ -1514,11 +1550,10 @@ static void on_line(const char *line)
         s_opt = opt;
         s_opt_new = 1;
     }
-    static nets_t nets;                                // the list as it is now, taken under the lock: the screen's
-    memset(&nets, 0, sizeof nets);                     // WiFi page may change it meanwhile on the other task
-    if (wifi) nets = s_nets;
+    memset(nets, 0, sizeof *nets);                     // the list as it is now, taken under the lock: the screen's
+    if (wifi) *nets = s_nets;                          // WiFi page may change it meanwhile on the other task
     unlock();
-    if (wifi || keyed) store_save_secrets(&sec);      // saved after the lock: the flash writes are slow
+    if (wifi || keyed) store_save_secrets(sec);       // saved after the lock: the flash writes are slow
     store_save_cfg(&c);
     if (lit) store_save_light(&light);
     if (opted) store_save_opt(&opt);
@@ -1526,13 +1561,9 @@ static void on_line(const char *line)
         store_save_watch(watch);
         ESP_LOGI(TAG, "watch list from the site: %s", watch[0] ? watch : "none");
     }
-    if (wifi) {
-        net_reconnect(&nets);
-        memset(&nets, 0, sizeof nets);                 // the passwords off the stack
-    }
-    ESP_LOGI(TAG, "settings from the site: network \"%s\", home %.4f %.4f, %s%s", sec.ssid, (double)c.lat, (double)c.lon,
-             c.source == SRC_FR24 ? "FR24" : "free networks", sec.key[0] ? ", FR24 key stored" : "");
-    memset(&sec, 0, sizeof sec);                       // the password and the key not kept in a second place
+    if (wifi) net_reconnect(nets);                     // the passwords in it and in sec: on_line wipes them
+    ESP_LOGI(TAG, "settings from the site: network \"%s\", home %.4f %.4f, %s%s", sec->ssid, (double)c.lat, (double)c.lon,
+             c.source == SRC_FR24 ? "FR24" : "free networks", sec->key[0] ? ", FR24 key stored" : "");
     printf("OWLOS OK\n");
     xTaskNotifyGive(s_fetch);
 }

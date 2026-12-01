@@ -87,7 +87,13 @@ driven. A buzzer, an RTC at 0x51 on 15 and 16, a wireless socket: not driven.
 18): 4 MB, `partitions.csv`, PSRAM at 80 MHz, code run from PSRAM, TLS and WiFi buffers in PSRAM. App 1,257,408 bytes
 (built). Elecrow's IDF example runs PSRAM at 80 MHz; the repository also carries an Arduino build at 120.
 
-## Since the 0.17 beta: the moving layer (2026-11-29, built, not run)
+## Since the 0.17 beta: the moving layer (2026-11-29, run by an owner)
+
+[measured by an owner, 2026-11-30] The 0.17 beta's `crowadv50` build runs on an owner's 5" board, one sold as the
+same as Elecrow's Advance: "the radar sweep is very smooth", no word of wrong colours or touch. Not run here.
+The owner first could not find the beta: on a board that already runs the radar, the site's version choice is in
+the board's live window, SETTINGS, BOARD tab, Version; it shows on the board pick (step 2) only for a board met
+for the first time. Say that path in the first answer to "where is the beta".
 
 An owner of a 5" board reported the sweep "noticeably jerkier than on the 2.8in screen, even when the area selected
 has no air traffic", and asked if the processor was maxed out. It was the drawing: the board drew all 800x480 pixels

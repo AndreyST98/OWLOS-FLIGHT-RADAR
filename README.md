@@ -90,7 +90,7 @@ to start, and it starts where we stopped.
 - **5" Elecrow CrowPanel Advance** (the 5.0" HMI ESP32 AI display, V1.0 to V1.3): ESP32-S3, 800x480 IPS
   on the RGB bus, capacitive touch (GT911). Experimental, never run on a real board here: the pins come
   from Elecrow's examples. Since the 0.17 beta the sweep turns at the panel's own frame rate (see The
-  moving layer), experimental too.
+  moving layer), experimental too; an owner runs it and finds the sweep very smooth.
 - **5" Elecrow CrowPanel**, the plain one (DIS07050H), not the Advance: ESP32-S3, 800x480 on the RGB
   bus, capacitive touch (GT911), the same layout. Experimental, brought in by Bert van Mullem (bertvm,
   pull request #11): the pins are the ones a P2000 firmware already runs on this board, and the radar

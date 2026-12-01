@@ -27,15 +27,16 @@ A page beside the weather's dial, the plane's type in its label, a smooth sweep 
   Waveshare 7" boards. What stands still is drawn only now and then, and the sweep, the planes and the
   compass ring go over it as the panel is fed, so the sweep turns at the panel's own rate. Up to 0.16
   these boards drew the whole picture again for every frame, a few frames a second, and the sweep moved
-  in steps. Experimental: no such board here, so it has not run on one yet. The touch keeps the alignment
+  in steps. Experimental: no such board here. An owner runs the Advance build and finds the sweep very
+  smooth; the plain 5.0 has not run it yet. The touch keeps the alignment
   it had, the colours their order; picking the other order by BOOT or from the site now restarts the
   board. The Guition 5", the 7" CrowPanel and the 4.3" keep the old way for now.
 - The Waveshare 7" dims with the backlight mod an owner described (issue #15): a wire from GPIO 6, the J8
   connector's sensor pin, to the feedback test point of the backlight driver, nothing taken off. SET, VIEW,
-  DIMMING, GPIO 6 (or SET `bl_pwm`) puts a 5 kHz PWM there, inverted as the mod wants it (no duty is the
-  brightest), and BACKLIGHT and NIGHT then dim the screen; the expander still turns it on and off. SET's 10%
-  is 28% of the light, as the glass is hard to read under a fifth. Off until set, and only on the Waveshare
-  7 build: without the mod GPIO 6 is a sensor's input. Not run on a board here.
+  DIMMING, GPIO 6 (or SET `bl_pwm`) puts a 25 kHz PWM there, above hearing, and BACKLIGHT and NIGHT then
+  dim the screen: the duty is the light, SET's 10% is 10%. The expander still turns it on and off. Off until
+  set, and only on the Waveshare 7 build: without the mod GPIO 6 is a sensor's input. The first beta build
+  had it inverted and at 5 kHz, where the coil sang; the mod's owner ran it and set it right.
 - A build for the 3.2" CYD, ESP32-2432S032 (`esp2432s032`): ESP32, ST7789 320x240 IPS, in its R, C and N
   versions. Experimental: the pins come from the maker's schematics and demos and from the board files in
   rzeldent/platformio-espressif32-sunton, and it has not run on one yet. They are the 3.5" CYD's pins
@@ -126,6 +127,11 @@ A page beside the weather's dial, the plane's type in its label, a smooth sweep 
   - Smaller: the WiFi page and its keyboard are not built where they can't be reached (the round
     glass, the RPi LCD, e-paper), nor the e-paper's keys where there are none: 5.6 KB of the round
     board's short flash.
+  - On the boards without PSRAM (the 2.8" and 3.5" CYDs, the round C3) that faster printing and the
+    settings line had taken 9 KB of memory for good, and a map tile needs a 16 KB block of it to come
+    in: in a busy area the 2.8"'s map never came (an owner's report on the first beta build). There the
+    USB line has no buffer again, and the settings line and a SET's copy of the secrets are taken only
+    while they are used: 7.5 KB back, and while the tiles come about as much is left free as in 0.16.
 
 ## 0.16
 
