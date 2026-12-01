@@ -392,30 +392,40 @@ int net_get(const char *url, const char *bearer, net_sink_fn sink, void *ctx, in
         .buffer_size = 2048,
         .buffer_size_tx = 1024,
     };
-    esp_http_client_handle_t h = esp_http_client_init(&c);
-    if (!h) return -1;
-    esp_http_client_set_header(h, "Accept", "application/json");
-    if (bearer && bearer[0]) {
-        static char auth[640];
-        snprintf(auth, sizeof auth, "Bearer %s", bearer);
-        esp_http_client_set_header(h, "Authorization", auth);
-        esp_http_client_set_header(h, "Accept-Version", "v1");
-    }
-    int len = -1;
-    if (esp_http_client_open(h, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(h);
-        *status = esp_http_client_get_status_code(h);
-        len = 0;
-        while (*status == 200) {
-            int r = esp_http_client_read(h, buf, sizeof buf);
-            if (r <= 0) break;
-            sink(ctx, buf, r);
-            len += r;
+        for (int attempt = 0; attempt < 3; attempt++) {
+        esp_http_client_handle_t h = esp_http_client_init(&c);
+        if (!h) return -1;
+
+        esp_http_client_set_header(h, "Accept", "application/json");
+
+        if (bearer && bearer[0]) {
+            static char auth[640];
+            snprintf(auth, sizeof auth, "Bearer %s", bearer);
+            esp_http_client_set_header(h, "Authorization", auth);
+            esp_http_client_set_header(h, "Accept-Version", "v1");
         }
+
+        int len = -1;
+
+        if (esp_http_client_open(h, 0) == ESP_OK) {
+            esp_http_client_fetch_headers(h);
+            *status = esp_http_client_get_status_code(h);
+            len = 0;
+
+            while (*status == 200) {
+                int r = esp_http_client_read(h, buf, sizeof buf);
+                if (r <= 0) break;
+                sink(ctx, buf, r);
+                len += r;
+            }
+        }
+
+        esp_http_client_cleanup(h);
+
+        if (len >= 0) return len;
     }
-    esp_http_client_close(h);
-    esp_http_client_cleanup(h);
-    return len;
+
+    return -1;
 }
 #endif
 
