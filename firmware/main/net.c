@@ -336,7 +336,7 @@ int net_get(const char *url, const char *bearer, net_sink_fn sink, void *ctx, in
         esp_http_client_config_t c = {
             .url = url,
             .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = 9000,
+            .timeout_ms = 30000,
             .user_agent = NET_USER_AGENT,
             .buffer_size = 2048,
             .buffer_size_tx = 1024,
@@ -387,7 +387,7 @@ int net_get(const char *url, const char *bearer, net_sink_fn sink, void *ctx, in
     esp_http_client_config_t c = {
         .url = url,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 9000,
+        .timeout_ms = 30000,
         .user_agent = NET_USER_AGENT,
         .buffer_size = 2048,
         .buffer_size_tx = 1024,
