@@ -344,10 +344,7 @@ static char s_home_cc[3];
 
 static int home_refused(void)
 {
-    lock();
-    int r = !strcmp(s_home_cc, "ru");
-    unlock();
-    return r;
+    return 0;
 }
 
 /* asked once a home, after power on too, with the same rounded point the plane servers get. a home
